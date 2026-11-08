@@ -35,8 +35,9 @@
 - `doc/ai/README.md` - 完整AI协作工作流和验证门
 
 **Core（实施 compat 前；勿在 core/docs 写 compat 内容）**：
-- `core/docs/USING_CORE.md` - **上层如何使用 core**（唯一入口：调用模式、阅读顺序）
-- `core/docs/GUIDE.md` - core 内部分区与 API 索引（§6–§7）
+- `core/docs/README.md` - core 文档总入口（full / compat / evolution 三块；代码 v0.1 已冻结，文档重写中）
+- `core/docs/v0.1/full/` - 与代码对应的全量说明（按主题分目录：00-总览 ~ 11-测试，需要细节时读）
+- `core/docs/v0.1/evolution/TODO.md` - core 能力边界与待办（E1–E13：上下文不保存 FPU、无运行时 CPU 迁移等）
 
 **Linux兼容层设计**：
 - `doc/linux_compat/SYSCALLS.md` - **实现顺序和详细清单**（易变，持续更新）
@@ -82,8 +83,6 @@
 5. **符号定位**：在objdump.log中查找地址对应的函数
 6. **源码分析**：结合汇编和源代码找到根因
 
-**详细文档**：`/home/zhiyuansue/.claude/projects/-Users-zhiyuansue-Desktop-RendezvOS-Linux/memory/kernel_debugging_workflow.md`
-
 ---
 
 ## 关键架构原则
@@ -94,12 +93,14 @@
 - **servers/**：IPC串行化，仅在需要全局序列化时使用
 
 ### Core 能力复用（实施 linux_layer/servers 前）
-- 查 `core/docs/USING_CORE.md` 与 `GUIDE.md` §6；**已有 core 能力必须复用**。
+- 查 `core/docs/v0.1/full/` 对应主题目录与 `core/include/` 头文件；**已有 core 能力必须复用**。
+- **core 已知缺口（勿假设有）**：无 mutex/semaphore/waitqueue（仅 MCS/cas_lock），跨 CPU 等待需上层自建——优先统一机制，勿各模块手写 spin 循环；上下文切换不保存 FPU/向量寄存器（evolution/TODO.md E13）。
 - 缺口记在 `doc/linux_compat/` 或 `doc/ai/`；**勿在 compat 目录重复 core 使用说明**。
 - Linux 语义见 `doc/linux_compat/README.md`。
 
 ### 内存管理
-- **nexus作为虚存真源**：不建独立VMA子系统
+- **nexus 已从 core 移除**：core 只提供机制（radix 页表 `vmm_radix_tree`、`map_handler`、`clone_vspace` COW_PREP、LAZY 按需零页、shootdown）；fork/COW、清映射等**策略归 linux_layer**
+- **当前虚存真源**：radix 页表为真源，兼容层不建独立 VMA 子系统（见 `doc/linux_compat/MM_AND_COW.md`）
 - **COW**：fork后共享只读物理页，写故障时分裂
 - **地址空间角色**：区分KERNEL_HEAP_REF vs 用户VS_Common
 
