@@ -38,8 +38,17 @@ bool signal_restore_user_context(struct trap_frame* tf)
                 restore_sp = rs->saved_user_sp;
         }
 
+        /* FP before GPR/PC so a failed restore does not half-apply user regs. */
+        if (linux_signal_restore_load_fp(th, rs) != REND_SUCCESS) {
+                linux_signal_restore_drop_fp(rs);
+                memset(rs, 0, sizeof(*rs));
+                ts->signal_inflight = 0;
+                return false;
+        }
+
         linux_signal_arch_restore_context(tf, &th->ctx, rs, restore_sp);
 
+        linux_signal_restore_drop_fp(rs);
         memset(rs, 0, sizeof(*rs));
         ts->signal_inflight = 0;
         return true;

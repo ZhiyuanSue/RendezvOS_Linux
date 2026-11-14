@@ -243,7 +243,10 @@ static error_t linux_spawn_init_task(Thread_Base **out_thr, u64 *cookie_out)
         }
         vs = NULL;
 
-        thread_set_flags(thr, THREAD_FLAG_USER);
+        if (thread_enable_user(thr) != REND_SUCCESS) {
+                linux_boot_release_spawn(thr, proc, NULL);
+                return -E_REND_NO_MEM;
+        }
 
         if (linux_proc_attach_thread(proc, thr) != REND_SUCCESS) {
                 linux_boot_release_spawn(thr, proc, NULL);

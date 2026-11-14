@@ -115,6 +115,13 @@ static bool signal_save_handler_context(Thread_Base *th,
         ts->signal_inflight = 1;
         rs->saved_blocked = ts->blocked_signals;
         linux_signal_arch_save_context(tf, th ? &th->ctx : NULL, rs);
+        if (!th
+            || linux_signal_restore_save_fp(th, rs) != REND_SUCCESS) {
+                linux_signal_restore_drop_fp(rs);
+                rs->active = 0;
+                ts->signal_inflight = 0;
+                return false;
+        }
         return true;
 }
 
@@ -464,6 +471,7 @@ bool linux_deliver_pending_signals(struct trap_frame *tf)
         if (!current_process->vs
             || !signal_install_return_path(
                     current_process->vs, tf, &user_sp, disp, ps)) {
+                linux_signal_restore_drop_fp(&ts->signal_restore);
                 ts->signal_inflight = 0;
                 ts->signal_restore.active = 0;
                 if (ts->alt_stack.ss_flags & SS_ONSTACK) {
