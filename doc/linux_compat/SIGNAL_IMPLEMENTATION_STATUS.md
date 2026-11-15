@@ -120,7 +120,7 @@ Logged / stub; needs scheduler + job control semantics.
 | User page access | `have_mapped`, `map_handler` | via `linux_mm_*_user` |
 | Process lookup | `find_task_by_pid` (compat registry) | kill, SIGCHLD |
 | Exit / wait IPC | kmsg + wait_port | orthogonal to signal queue |
-| FP/SIMD across handler | `fp_state_size` (= BUF_SIZE) / `save` / `restore` (direct `arch_fp_save_to`/`load_from` on aligned window) | `linux_signal_restore_{save,load,drop}_fp`; `rs->fp_state` |
+| FP/SIMD across handler | `arch_fp_state_size` (= BUF_SIZE) / `save` / `restore` (direct `arch_fp_save_to`/`load_from` on aligned window) | `linux_signal_restore_{save,load,drop}_fp`; `rs->fp_state` |
 
 Kernel-side restore still has no user-stack `rt_sigframe`; FP snapshot is a separate SIZE+ALIGN buffer so handlers cannot clobber the interrupted image.
 

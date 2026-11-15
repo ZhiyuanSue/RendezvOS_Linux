@@ -56,7 +56,7 @@ error_t linux_signal_restore_save_fp(Thread_Base *th, linux_signal_restore_t *rs
                 return -E_REND_NO_MEM;
         }
 
-        len = fp_state_size();
+        len = arch_fp_state_size();
         if (len == 0) {
                 return -E_RENDEZVOS;
         }
