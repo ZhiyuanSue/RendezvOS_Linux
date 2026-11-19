@@ -10,6 +10,7 @@
 #include <linux_compat/ipc/rpc.h>
 #include <rendezvos/smp/percpu.h>
 #include <rendezvos/task/initcall.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/task/thread.h>
 #include <rendezvos/task/thread_loader.h>
@@ -22,7 +23,7 @@ extern char rootfs_cpio_start[];
 extern char rootfs_cpio_end[];
 
 static Thread_Base *vfs_server_thread_ptr = NULL;
-static u16 vfs_server_service_id;
+static u32 vfs_server_service_id;
 static bool vfs_service_data_done;
 static bool vfs_server_thread_done;
 
@@ -88,7 +89,7 @@ DEFINE_INIT_LEVEL(vfs_service_data_init, 3);
 
 static void vfs_server_init(void)
 {
-        Message_Port_t *port;
+        Named_Message_Port_t *port;
         error_t err;
 
         if (!global_port_table) {
@@ -103,17 +104,17 @@ static void vfs_server_init(void)
         pr_info("[VFS] server thread init on CPU %llu\n",
                 (u64)percpu(cpu_number));
 
-        port = create_message_port(VFS_SERVER_PORT_NAME, NULL);
+        port = create_named_message_port(VFS_SERVER_PORT_NAME, NULL);
         if (!port) {
-                pr_error("[VFS] create_message_port failed\n");
+                pr_error("[VFS] create_named_message_port failed\n");
                 return;
         }
 
         vfs_server_service_id = port->service_id;
 
-        err = register_port(global_port_table, port);
+        err = register_named_port(global_port_table, port);
         if (err != REND_SUCCESS) {
-                delete_message_port_structure(port);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 pr_error("[VFS] register_port failed: %d\n", (int)err);
                 return;
         }

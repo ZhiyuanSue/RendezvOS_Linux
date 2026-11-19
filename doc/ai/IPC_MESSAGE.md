@@ -9,11 +9,11 @@ This repository uses in-kernel server threads that communicate via the lock-free
 - `Msg_Data_t.data`: points to one allocated `kmsg_t` buffer (`hdr` + `payload`)
 - `Msg_Data_t.free_data`: `free_msgdata_ref_default` (frees the `kmsg_t` buffer and the `Msg_Data_t`)
 
-Header (`kmsg_hdr_t`) — slim fixed prefix:
+Header (`kmsg_hdr_t`) — four `u32` fields (16 bytes, naturally aligned, no padding):
 
 - `magic`: `KMSG_MAGIC` (`0x47534d4c`, ASCII `LMSG` in little-endian byte order) — buffer identity check only (`kmsg_from_msg` rejects a mismatch); not a layout generation / version.
-- `module`: **service id** bound to the destination `Message_Port_t` (fast validation only)
-- `opcode`: operation within that module (e.g. `KMSG_OP_CLEAN_THREAD_REAP` on clean_server)
+- `module`: **service id** (`u32`) bound to the destination `Message_Port_t` (fast validation only)
+- `opcode`: operation within that module (`u32`; e.g. `KMSG_OP_CLEAN_THREAD_REAP` on clean_server)
 - `payload_len`: bytes of TLV payload after the fixed header prefix (`offsetof(kmsg_t, payload)` through end of buffer)
 
 Sender identity / reply routing is **not** duplicated in the header: use TLV (e.g. `t` = reply port name) when an opcode needs a reply endpoint.
@@ -94,4 +94,4 @@ Authoritative protocol: [`doc/linux_compat/protocols/EXIT_CLEAN.md`](../linux_co
 
 ## Service id and port name binding
 
-Discovery/routing uses the **port name string** (global port table lookup). For fast “is this for me?” validation, each `Message_Port_t` also carries a `u16 service_id` derived from its name. Senders set `kmsg_hdr.module = port->service_id` after resolving the destination port; receivers compare `hdr.module` against their own `port->service_id` (or a cached copy).
+Discovery/routing uses the **port name string** (global port table lookup). For fast “is this for me?” validation, each `Message_Port_t` also carries a `u32 service_id` derived from its name (FNV-1a for named ports; never 0). Senders set `kmsg_hdr.module = port->service_id` after resolving the destination port; receivers compare `hdr.module` against their own `port->service_id` (or a cached copy). `module` / `opcode` / `service_id` share the same `u32` width — do not truncate when assigning.

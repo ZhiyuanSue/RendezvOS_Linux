@@ -13,7 +13,7 @@
 #include <rendezvos/task/initcall.h>
 #include <rendezvos/task/thread.h>
 
-static u16 vfs_cpio_service_id;
+static u32 vfs_cpio_service_id;
 static Thread_Base *vfs_cpio_thread_ptr;
 static bool vfs_cpio_server_done;
 

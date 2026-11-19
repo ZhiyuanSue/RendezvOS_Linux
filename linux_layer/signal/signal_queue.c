@@ -120,7 +120,7 @@ static i64 signal_queue_on_thread_helper(linux_proc_resource_t* target,
          * by a message on their port_ptr, not thread_set_status(ready).
          *
          * nanosleep: block_on_receive on sleep_port → TIMER_CANCEL kmsg.
-         * wait4: wait_port_<pid> → WAIT_INTERRUPT only if
+         * wait4: proc->wait_port (anon) → WAIT_INTERRUPT only if
          *   linux_signal_wait4_should_return_eintr (non-SIGCHLD). Child exit
          *   wakes wait via EXIT_NOTIFY (protocols/WAIT_AND_SIGCHLD.md), not
          * here. RPC reply ports → IPC_RECV_INTERRUPT (see ipc_block_wake.c).
@@ -129,18 +129,12 @@ static i64 signal_queue_on_thread_helper(linux_proc_resource_t* target,
             == thread_status_block_on_receive) {
                 Message_Port_t* blocked_port =
                         (Message_Port_t*)target_thread->port_ptr;
-                char wait_name[PROC_WAIT_PORT_NAME_MAX];
-                Message_Port_t* wait_port = NULL;
 
                 if (blocked_port && thread_append->sleep_port
                     && blocked_port == thread_append->sleep_port) {
                         linux_time_sleep_wake_for_signal(target_thread);
-                } else if (blocked_port
-                           && proc_format_wait_port_name(
-                                      wait_name, sizeof(wait_name), target->pid)
-                                      != 0
-                           && (wait_port = thread_lookup_port(wait_name))
-                           && blocked_port == wait_port) {
+                } else if (blocked_port && target->wait_port
+                           && blocked_port == target->wait_port) {
                         linux_proc_wait_wake_for_signal(target_thread, target);
                 } else if (blocked_port) {
                         linux_ipc_recv_wake_for_signal(target_thread,

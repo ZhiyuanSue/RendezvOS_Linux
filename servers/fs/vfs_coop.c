@@ -364,7 +364,7 @@ bool vfs_coop_fill_cred(vfs_coop_ctx_t *ctx, pid_t pid)
         return true;
 }
 
-static bool vfs_coop_is_path_opcode(u16 opcode)
+static bool vfs_coop_is_path_opcode(u32 opcode)
 {
         switch (opcode) {
         case KMSG_OP_VFS_OPEN:
@@ -385,7 +385,7 @@ static bool vfs_coop_is_path_opcode(u16 opcode)
 }
 
 static ipc_rpc_coop_disp_t vfs_coop_decode_path(ipc_rpc_coop_job_t *job,
-                                                u16 opcode, const kmsg_t *km,
+                                                u32 opcode, const kmsg_t *km,
                                                 i64 *result_out)
 {
         error_t decode_err;
@@ -585,7 +585,7 @@ static ipc_rpc_coop_disp_t vfs_coop_decode_path(ipc_rpc_coop_job_t *job,
         return vfs_coop_start_path(job, ctx);
 }
 
-ipc_rpc_coop_disp_t vfs_coop_handler(ipc_rpc_coop_job_t *job, u16 opcode,
+ipc_rpc_coop_disp_t vfs_coop_handler(ipc_rpc_coop_job_t *job, u32 opcode,
                                      const kmsg_t *km, i64 *result_out)
 {
         error_t decode_err;

@@ -17,7 +17,7 @@
 #define VFS_BLKDEV_PSEUDO_SIZE (64u * 1024u)
 
 static struct page_slice *vfs_blkdev_slice;
-static u16 vfs_blkdev_service_id;
+static u32 vfs_blkdev_service_id;
 static Thread_Base *vfs_blkdev_thread_ptr;
 static bool vfs_blkdev_server_done;
 

@@ -1,6 +1,6 @@
 /*
- * Blocking sleep via core rendezvos_timer_event + per-thread IPC port.
- * See core/modules/test/single_timer_test.c and core/docs/ipc.md §10.
+ * Blocking sleep via core rendezvos_timer_event + per-thread anonymous IPC
+ * port (pointer kept on linux_thread_append; no port-table registration).
  *
  * recv_msg(sleep_port) waits for timer EXPIRE/CANCEL kmsg. Deliverable signals
  * are woken by linux_time_sleep_wake_for_signal() posting CANCEL to the same
@@ -10,9 +10,7 @@
 #include <common/string.h>
 #include <linux_compat/errno.h>
 #include <linux_compat/ipc/block_wake.h>
-#include <linux_compat/ipc/rpc.h>
 #include <linux_compat/proc_compat.h>
-#include <linux_compat/proc_registry.h>
 #include <linux_compat/signal/signal_deliver.h>
 #include <linux_compat/time/linux_ktime.h>
 #include <rendezvos/ipc/ipc.h>
@@ -25,7 +23,11 @@
 #include <rendezvos/task/thread.h>
 #include <rendezvos/time.h>
 
-extern struct Port_Table *global_port_table;
+/*
+ * Stable kmsg module id for the per-thread sleep port ('SLEP').
+ * Must match kmsg_hdr.module / Message_Port_t.service_id width (u32).
+ */
+#define LINUX_SLEEP_PORT_SERVICE_ID ((u32)0x534C4550u)
 
 static tick_t linux_time_monotonic_to_arch_expiry(tick_t deadline_monotonic)
 {
@@ -38,38 +40,12 @@ static tick_t linux_time_monotonic_to_arch_expiry(tick_t deadline_monotonic)
         return arch_now + (deadline_monotonic - now);
 }
 
-static size_t linux_time_sleep_port_name(char *buf, size_t bufsize, tid_t tid)
-{
-        const char *prefix = "linux_sleep_";
-        size_t plen;
-        size_t i;
-
-        if (!buf || bufsize == 0) {
-                return 0;
-        }
-
-        plen = strlen(prefix);
-        if (plen >= bufsize) {
-                buf[0] = '\0';
-                return 0;
-        }
-
-        memcpy(buf, prefix, plen);
-        i = plen;
-        if (proc_format_pid(buf + i, bufsize - i, (pid_t)tid) == 0) {
-                buf[0] = '\0';
-                return 0;
-        }
-        return strlen(buf);
-}
-
 static Message_Port_t *linux_time_sleep_port_get_or_create(Thread_Base *thread)
 {
         linux_thread_append_t *ta;
-        char name[PORT_NAME_LEN_MAX];
         Message_Port_t *port;
 
-        if (!thread || !global_port_table) {
+        if (!thread) {
                 return NULL;
         }
 
@@ -81,11 +57,7 @@ static Message_Port_t *linux_time_sleep_port_get_or_create(Thread_Base *thread)
                 return ta->sleep_port;
         }
 
-        if (linux_time_sleep_port_name(name, sizeof(name), thread->tid) == 0) {
-                return NULL;
-        }
-
-        port = ipc_rpc_port_lookup_or_create(name);
+        port = create_message_port(LINUX_SLEEP_PORT_SERVICE_ID);
         if (!port) {
                 return NULL;
         }
@@ -95,7 +67,7 @@ static Message_Port_t *linux_time_sleep_port_get_or_create(Thread_Base *thread)
 }
 
 static bool linux_time_sleep_parse_kmsg(const Message_t *msg,
-                                        Message_Port_t *port, u16 expect_opcode,
+                                        Message_Port_t *port, u32 expect_opcode,
                                         u64 expect_token)
 {
         const kmsg_t *km;
@@ -213,28 +185,28 @@ void linux_time_sleep_wake_for_signal(Thread_Base *thread)
 void linux_time_sleep_port_teardown(Thread_Base *thread)
 {
         linux_thread_append_t *ta;
-        char name[PORT_NAME_LEN_MAX];
+        Message_Port_t *port;
+        error_t e;
 
-        if (!thread || !global_port_table) {
+        if (!thread) {
                 return;
         }
 
         ta = linux_thread_append(thread);
-        if (!ta) {
-                return;
-        }
-
-        if (!ta->sleep_port) {
+        if (!ta || !ta->sleep_port) {
                 return;
         }
 
         linux_time_sleep_disarm(&ta->sleep_timer_event);
 
-        if (linux_time_sleep_port_name(name, sizeof(name), thread->tid) != 0) {
-                (void)unregister_port(global_port_table, name);
-        }
-
+        port = ta->sleep_port;
         ta->sleep_port = NULL;
+        e = close_port(port);
+        if (e != REND_SUCCESS) {
+                /* Prefer leak over free while not CLOSED. */
+                return;
+        }
+        ref_put(&port->refcount, free_message_port_ref);
 }
 
 i64 linux_time_sleep_until_count(tick_t deadline_count,
@@ -343,7 +315,7 @@ i64 linux_time_sleep_until_count(tick_t deadline_count,
                                 event, deadline_count, rem_out);
                 }
 
-                if (linux_ipc_kmsg_is_port_closed(port, msg)) {
+                if (linux_ipc_kmsg_is_port_closed(port->service_id, msg)) {
                         ref_put(&msg->ms_queue_node.refcount, free_message_ref);
                         linux_time_sleep_disarm(event);
                         return linux_time_sleep_return_eintr(

@@ -25,6 +25,6 @@
  *                                         "sippu",
  *                                         pathname, flags, mode);
  */
-i64 vfs_ipc_request_response(u16 opcode, const char* fmt, ...);
+i64 vfs_ipc_request_response(u32 opcode, const char* fmt, ...);
 
 #endif /* _LINUX_COMPAT_FS_FS_IPC_H_ */

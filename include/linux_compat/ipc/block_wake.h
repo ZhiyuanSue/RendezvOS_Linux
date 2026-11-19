@@ -19,6 +19,6 @@ bool linux_ipc_post_recv_interrupt(Message_Port_t *port);
 void linux_ipc_recv_wake_for_signal(Thread_Base *thread, Message_Port_t *port);
 
 /* Core port teardown kmsg (KMSG_OP_SYSTEM_PORT_CLOSED in kmsg_system.h). */
-bool linux_ipc_kmsg_is_port_closed(Message_Port_t *port, const Message_t *msg);
+bool linux_ipc_kmsg_is_port_closed(u32 service_id, const Message_t *msg);
 
 #endif

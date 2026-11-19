@@ -10,6 +10,7 @@
 #include <modules/log/log.h>
 #include <rendezvos/error.h>
 #include <rendezvos/ipc/ipc_serial.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/smp/percpu.h>
 #include <rendezvos/task/thread_loader.h>
@@ -48,7 +49,7 @@ static size_t vfs_be_append_u32(char *buf, size_t bufsize, size_t n, u32 val)
  * Kernel-side VFS client reply: vfs_cli_k_<tag> (PORT_NAMING §3.2 sentinel).
  * tag must be unique among concurrent callers.
  */
-static Message_Port_t *vfs_backend_ipc_cli_port(const char *tag)
+static Named_Message_Port_t *vfs_backend_ipc_cli_port(const char *tag)
 {
         char name[PORT_NAME_LEN_MAX];
         size_t i = 0;
@@ -85,7 +86,7 @@ static Message_Port_t *vfs_backend_ipc_cli_port(const char *tag)
  * port — hang before test START after ash copy_thread (DUMP: schedule +
  * ipc_port_try_match).
  */
-static Message_Port_t *vfs_backend_ipc_thread_reply_port(void)
+static Named_Message_Port_t *vfs_backend_ipc_thread_reply_port(void)
 {
         char tag[24];
         Thread_Base *self = get_cpu_current_thread();
@@ -100,7 +101,7 @@ static Message_Port_t *vfs_backend_ipc_thread_reply_port(void)
         return vfs_backend_ipc_cli_port(tag);
 }
 
-i64 vfs_backend_ipc_rpc_handler(u16 opcode, const kmsg_t *km,
+i64 vfs_backend_ipc_rpc_handler(u32 opcode, const kmsg_t *km,
                                 char **reply_port_out,
                                 vfs_backend_service_fn service)
 {
@@ -288,11 +289,11 @@ i64 vfs_backend_ipc_rpc_handler(u16 opcode, const kmsg_t *km,
 
 error_t vfs_backend_ipc_server_spawn(const char *port_name,
                                      const char *thread_name,
-                                     u16 *service_id_out,
+                                     u32 *service_id_out,
                                      Thread_Base **thread_out,
                                      void (*thread_entry)(void))
 {
-        Message_Port_t *port;
+        Named_Message_Port_t *port;
         error_t err;
 
         if (!port_name || !thread_name || !service_id_out || !thread_out
@@ -300,12 +301,15 @@ error_t vfs_backend_ipc_server_spawn(const char *port_name,
                 return -E_IN_PARAM;
         }
 
-        port = create_message_port(port_name, NULL);
+        port = create_named_message_port(port_name, NULL);
         if (!port) {
                 return -E_REND_NO_MEM;
         }
 
-        register_port(global_port_table, port);
+        if (register_named_port(global_port_table, port) != REND_SUCCESS) {
+                ref_put(&port->refcount, free_named_message_port_ref);
+                return -E_RENDEZVOS;
+        }
         *service_id_out = port->service_id;
 
         err = gen_thread_from_func(thread_out,
@@ -320,7 +324,7 @@ error_t vfs_backend_ipc_server_spawn(const char *port_name,
         return REND_SUCCESS;
 }
 
-static u16 vfs_backend_ipc_opcode(vfs_backend_op_t op)
+static u32 vfs_backend_ipc_opcode(vfs_backend_op_t op)
 {
         switch (op) {
         case VFS_BACKEND_OP_LOOKUP:
@@ -387,7 +391,7 @@ error_t vfs_backend_ipc_coop_nested(ipc_rpc_coop_job_t *job,
                                     vfs_backend_req_t *req)
 {
         const char *port;
-        u16 opc;
+        u32 opc;
 
         if (!job || !req || !req->port) {
                 return -E_IN_PARAM;
@@ -412,10 +416,10 @@ error_t vfs_backend_ipc_coop_nested(ipc_rpc_coop_job_t *job,
 
 i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
 {
-        Message_Port_t *reply;
+        Named_Message_Port_t *reply;
         i64 ret;
         const char *port;
-        u16 opc;
+        u32 opc;
 
         if (!req || !req->port) {
                 return -LINUX_EINVAL;
@@ -434,7 +438,7 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
         port = req->port;
         opc = vfs_backend_ipc_opcode(req->op);
         if (opc == 0) {
-                ref_put(&reply->refcount, free_message_port_ref);
+                ref_put(&reply->refcount, free_named_message_port_ref);
                 return -LINUX_EINVAL;
         }
 
@@ -456,14 +460,14 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
 
 out:
         req->result = ret;
-        ref_put(&reply->refcount, free_message_port_ref);
+        ref_put(&reply->refcount, free_named_message_port_ref);
         return ret;
 }
 
 #undef VFS_BE_CASES
 
 static ipc_rpc_coop_disp_t vfs_backend_ipc_coop_adapt(ipc_rpc_coop_job_t *job,
-                                                      u16 opcode,
+                                                      u32 opcode,
                                                       const kmsg_t *km,
                                                       i64 *result_out)
 {
@@ -521,7 +525,7 @@ static ipc_rpc_coop_disp_t vfs_backend_ipc_coop_adapt(ipc_rpc_coop_job_t *job,
 }
 
 void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
-                                      u16 service_id,
+                                      u32 service_id,
                                       ipc_rpc_coop_queue_t *q,
                                       vfs_backend_service_fn service)
 {
@@ -546,7 +550,7 @@ void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
 }
 
 i64 vfs_backend_ipc_leaf_run(const char *port_name, const char *fstype,
-                             u32 caps, u32 reg_flags, u16 service_id,
+                             u32 caps, u32 reg_flags, u32 service_id,
                              ipc_rpc_coop_queue_t *q,
                              vfs_backend_service_fn service)
 {
@@ -569,7 +573,7 @@ i64 vfs_backend_ipc_leaf_run(const char *port_name, const char *fstype,
 
 error_t vfs_backend_ipc_leaf_spawn(const char *port_name,
                                    const char *thread_name,
-                                   const char *log_tag, u16 *service_id_out,
+                                   const char *log_tag, u32 *service_id_out,
                                    Thread_Base **thread_out,
                                    void (*thread_entry)(void),
                                    bool *once_done)
@@ -608,7 +612,7 @@ error_t vfs_backend_ipc_leaf_spawn(const char *port_name,
 i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
                              u32 caps, u32 reg_flags)
 {
-        Message_Port_t *reply;
+        Named_Message_Port_t *reply;
         char tag[VFS_BACKEND_FSTYPE_MAX + 4];
         size_t i;
         size_t j;
@@ -649,6 +653,6 @@ i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
                                                  (u64)caps,
                                                  (u64)reg_flags);
 
-        ref_put(&reply->refcount, free_message_port_ref);
+        ref_put(&reply->refcount, free_named_message_port_ref);
         return ret;
 }

@@ -162,7 +162,7 @@ void linux_proc_wait_wake_for_signal(Thread_Base *thread, linux_proc_resource_t 
         if (!linux_signal_wait4_should_return_eintr(thread))
                 return;
 
-        wait_port = proc_get_or_create_wait_port(proc->pid);
+        wait_port = proc_get_or_create_wait_port(proc);
         if (!wait_port)
                 return;
         if ((Message_Port_t *)thread->port_ptr != wait_port) {
@@ -176,13 +176,18 @@ void linux_proc_wait_wake_for_signal(Thread_Base *thread, linux_proc_resource_t 
 
 bool linux_proc_wait_poke(pid_t parent_pid)
 {
+        linux_proc_resource_t *parent;
         Message_Port_t *wait_port;
         bool ok;
 
         if (parent_pid <= 0)
                 return false;
 
-        wait_port = proc_get_or_create_wait_port(parent_pid);
+        parent = find_proc_by_pid(parent_pid);
+        if (!parent)
+                return false;
+
+        wait_port = proc_get_or_create_wait_port(parent);
         if (!wait_port)
                 return false;
 
@@ -195,6 +200,7 @@ linux_proc_try_result_t linux_proc_try_post_exit_notify(pid_t parent_pid,
                                                         linux_proc_resource_t *child,
                                                         i32 exit_code)
 {
+        linux_proc_resource_t *parent;
         Message_Port_t *wait_port;
         Msg_Data_t *md;
         Message_t *msg;
@@ -203,7 +209,11 @@ linux_proc_try_result_t linux_proc_try_post_exit_notify(pid_t parent_pid,
         if (parent_pid <= 0 || !child || child->pid <= 0)
                 return LINUX_PROC_TRY_FAIL;
 
-        wait_port = proc_get_or_create_wait_port(parent_pid);
+        parent = find_proc_by_pid(parent_pid);
+        if (!parent)
+                return LINUX_PROC_TRY_FAIL;
+
+        wait_port = proc_get_or_create_wait_port(parent);
         if (!wait_port)
                 return LINUX_PROC_TRY_FAIL;
 

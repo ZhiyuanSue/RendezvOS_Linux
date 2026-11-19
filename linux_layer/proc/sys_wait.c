@@ -171,7 +171,7 @@ static i64 wait4_handle_port_msg(linux_proc_resource_t *parent, i32 want_pid,
                 return 0;
         }
 
-        if (linux_ipc_kmsg_is_port_closed(wait_port, msg)) {
+        if (linux_ipc_kmsg_is_port_closed(wait_port->service_id, msg)) {
                 ref_put(&msg->ms_queue_node.refcount, free_message_ref);
                 return -LINUX_EINTR;
         }
@@ -202,7 +202,7 @@ static i64 wait4_block_on_port(linux_proc_resource_t *parent, i32 pid,
         Thread_Base *self = get_cpu_current_thread();
         i64 ret;
 
-        wait_port = proc_get_or_create_wait_port(parent->pid);
+        wait_port = proc_get_or_create_wait_port(parent);
         if (!wait_port) {
                 pr_error("[PROC] wait4: Failed to get wait port\n");
                 return -LINUX_EAGAIN;
@@ -288,7 +288,7 @@ i64 sys_wait4(i32 pid, u64 user_wstatus, i32 options, u64 user_rusage)
         if (ret != 0)
                 return ret;
 
-        wait_port = proc_get_or_create_wait_port(parent->pid);
+        wait_port = proc_get_or_create_wait_port(parent);
         if (!wait_port) {
                 pr_error("[PROC] wait4: Failed to get wait port\n");
                 return -LINUX_EAGAIN;

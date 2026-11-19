@@ -9,6 +9,7 @@
 #include <rendezvos/error.h>
 #include <rendezvos/ipc/kmsg.h>
 #include <rendezvos/ipc/message.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/task/thread.h>
 
@@ -39,9 +40,10 @@ size_t ipc_rpc_format_port_name(char* buf, size_t bufsize, const char* prefix,
                                 pid_t pid);
 
 /*
- * Lookup globally registered port, or create + register on global_port_table.
+ * Lookup a named port, or create_named + register on global_port_table.
+ * Drop with @c free_named_message_port_ref.
  */
-Message_Port_t* ipc_rpc_port_lookup_or_create(const char* port_name);
+Named_Message_Port_t* ipc_rpc_port_lookup_or_create(const char* port_name);
 
 /*
  * Remove a globally registered RPC client port by name prefix + pid
@@ -61,44 +63,44 @@ void ipc_rpc_unregister_port_name(const char* port_name);
  * the reply (or reply-port close); IPC_RECV_INTERRUPT is drained, never used
  * to abandon recv (that wedges single-threaded send_msg(reply) servers).
  */
-i64 ipc_rpc_call_va(Message_Port_t* server_port, Message_Port_t* reply_port,
-                    u16 req_opcode, const char* req_fmt, u16 resp_opcode,
+i64 ipc_rpc_call_va(Named_Message_Port_t* server_port, Named_Message_Port_t* reply_port,
+                    u32 req_opcode, const char* req_fmt, u32 resp_opcode,
                     const char* resp_fmt, va_list ap);
 
 /*
  * Same post-commit wait as ipc_rpc_call_va, but never returns -EINTR even
  * before send (kernel-internal completion RPCs, e.g. VFS).
  */
-i64 ipc_rpc_call_va_uninterruptible(Message_Port_t* server_port,
-                                    Message_Port_t* reply_port, u16 req_opcode,
-                                    const char* req_fmt, u16 resp_opcode,
+i64 ipc_rpc_call_va_uninterruptible(Named_Message_Port_t* server_port,
+                                    Named_Message_Port_t* reply_port, u32 req_opcode,
+                                    const char* req_fmt, u32 resp_opcode,
                                     const char* resp_fmt, va_list ap);
 
 /* Convenience: response opcode 0, format "q". */
-i64 ipc_rpc_call(Message_Port_t* server_port, Message_Port_t* reply_port,
-                 u16 req_opcode, const char* req_fmt, ...);
+i64 ipc_rpc_call(Named_Message_Port_t* server_port, Named_Message_Port_t* reply_port,
+                 u32 req_opcode, const char* req_fmt, ...);
 
 i64 ipc_rpc_call_named_va(const char* server_port_name,
-                          Message_Port_t* reply_port, u16 req_opcode,
-                          const char* req_fmt, u16 resp_opcode,
+                          Named_Message_Port_t* reply_port, u32 req_opcode,
+                          const char* req_fmt, u32 resp_opcode,
                           const char* resp_fmt, va_list ap);
 
-i64 ipc_rpc_call_named(const char* server_port_name, Message_Port_t* reply_port,
-                       u16 req_opcode, const char* req_fmt, ...);
+i64 ipc_rpc_call_named(const char* server_port_name, Named_Message_Port_t* reply_port,
+                       u32 req_opcode, const char* req_fmt, ...);
 
 i64 ipc_rpc_call_named_uninterruptible(const char* server_port_name,
-                                       Message_Port_t* reply_port,
-                                       u16 req_opcode, const char* req_fmt,
+                                       Named_Message_Port_t* reply_port,
+                                       u32 req_opcode, const char* req_fmt,
                                        ...);
 
 /* Blocking rendezvous reply (default for all live request–reply servers). */
-bool ipc_rpc_send_reply(u16 module, u16 resp_opcode, const char* resp_fmt,
+bool ipc_rpc_send_reply(u32 module, u32 resp_opcode, const char* resp_fmt,
                         const char* reply_port_name, i64 result);
 
-void ipc_rpc_reply(const kmsg_t* km, const char* reply_port_name, u16 module,
-                   u16 resp_opcode, const char* resp_fmt, i64 result);
+void ipc_rpc_reply(const kmsg_t* km, const char* reply_port_name, u32 module,
+                   u32 resp_opcode, const char* resp_fmt, i64 result);
 
-typedef void (*ipc_server_message_fn_t)(Message_t* msg, u16 service_id);
+typedef void (*ipc_server_message_fn_t)(Message_t* msg, u32 service_id);
 
 /*
  * Advance parked work between accepts (EXIT_NOTIFY try_send, etc.).
@@ -192,7 +194,7 @@ typedef struct ipc_rpc_coop_queue {
  * REPLIED: handler already replied; framework releases job only.
  */
 typedef ipc_rpc_coop_disp_t (*ipc_rpc_coop_handler_t)(ipc_rpc_coop_job_t* job,
-                                                      u16 opcode,
+                                                      u32 opcode,
                                                       const kmsg_t* km,
                                                       i64* result_out);
 
@@ -235,19 +237,19 @@ bool ipc_rpc_nest_reply_transfer(Thread_Base* peer, u64 cookie, i64 result);
  */
 error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
                                     const char* server_port_name,
-                                    u16 req_opcode, const char* req_fmt,
+                                    u32 req_opcode, const char* req_fmt,
                                     va_list ap);
 
 error_t ipc_rpc_coop_nested_call(ipc_rpc_coop_job_t* job,
-                                 const char* server_port_name, u16 req_opcode,
+                                 const char* server_port_name, u32 req_opcode,
                                  const char* req_fmt, ...);
 
 /*
  * Progress NEED_REPLY / NESTED_* jobs (includes draining nest-reply inbox).
  * Never schedule()-spin. module/resp_* are the *client* reply kmsg.
  */
-void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u16 module,
-                             u16 resp_opcode, const char* resp_fmt);
+void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u32 module,
+                             u32 resp_opcode, const char* resp_fmt);
 
 /* True if @msg was a nest reply and was applied (caller must ref_put msg). */
 bool ipc_rpc_coop_try_apply_nest_resp(ipc_rpc_coop_queue_t* q, Message_t* msg);
@@ -256,8 +258,8 @@ bool ipc_rpc_coop_try_apply_nest_resp(ipc_rpc_coop_queue_t* q, Message_t* msg);
  * Request–reply coop listen. poll_extra runs after queue_poll each turn
  * (e.g. server-private FSM). Does not spawn workers.
  */
-void ipc_rpc_coop_server_loop(const char* listen_port_name, u16 service_id,
-                              u16 resp_opcode, const char* resp_fmt,
+void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
+                              u32 resp_opcode, const char* resp_fmt,
                               ipc_rpc_coop_handler_t handler,
                               ipc_rpc_coop_queue_t* q,
                               ipc_server_poll_fn_t poll_extra,

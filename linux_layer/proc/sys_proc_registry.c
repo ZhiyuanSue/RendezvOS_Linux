@@ -9,8 +9,6 @@
 #include <common/string.h>
 #include <modules/log/log.h>
 
-extern struct Port_Table* global_port_table;
-
 size_t proc_format_pid(char* buf, size_t bufsize, pid_t pid)
 {
         u64 v = (u64)pid;
@@ -44,37 +42,18 @@ size_t proc_format_pid(char* buf, size_t bufsize, pid_t pid)
         return n;
 }
 
-size_t proc_format_wait_port_name(char* buf, size_t bufsize, pid_t pid)
-{
-        static const char prefix[] = "wait_port_";
-        size_t i;
-
-        if (bufsize < sizeof(prefix)) {
-                if (bufsize > 0) {
-                        buf[0] = '\0';
-                }
-                return 0;
-        }
-        for (i = 0; i < sizeof(prefix) - 1; i++) {
-                buf[i] = prefix[i];
-        }
-        {
-                size_t pid_len = proc_format_pid(buf + i, bufsize - i, pid);
-
-                if (pid_len == 0) {
-                        buf[0] = '\0';
-                        return 0;
-                }
-                return i + pid_len;
-        }
-}
-
 /*
  * Process registry using core's name_index mechanism.
  *
  * This provides O(1) PID lookup for wait/waitpid syscalls.
  * The PID is converted to a string name for the name_index.
  */
+
+/*
+ * Stable kmsg module id for per-proc anonymous wait_port ('WAIT').
+ * Must match kmsg_hdr.module / Message_Port_t.service_id width (u32).
+ */
+#define LINUX_WAIT_PORT_SERVICE_ID ((u32)0x57414954u)
 
 static name_index_t pid_index;
 
@@ -111,47 +90,54 @@ static void proc_task_drop_helper(void* value)
         (void)value;
 }
 
-Message_Port_t* proc_get_or_create_wait_port(pid_t pid)
+Message_Port_t* proc_get_or_create_wait_port(linux_proc_resource_t* proc)
 {
-        char port_name[PROC_WAIT_PORT_NAME_MAX];
         Message_Port_t* port;
 
-        if (pid <= 0) {
+        if (!proc)
                 return NULL;
-        }
-        if (proc_format_wait_port_name(port_name, sizeof(port_name), pid)
-            == 0) {
-                return NULL;
-        }
 
-        port = thread_lookup_port(port_name);
-        if (port) {
-                return port;
+        lock_cas(&proc->thread_list_lock);
+        if (!proc->wait_port) {
+                port = create_message_port(LINUX_WAIT_PORT_SERVICE_ID);
+                if (!port) {
+                        unlock_cas(&proc->thread_list_lock);
+                        return NULL;
+                }
+                proc->wait_port = port;
         }
-
-        port = create_message_port(port_name, NULL);
-        if (!port) {
+        port = proc->wait_port;
+        /* Hold under lock so destroy cannot free before we return. */
+        if (!ref_get_not_zero(&port->refcount)) {
+                unlock_cas(&proc->thread_list_lock);
                 return NULL;
         }
-        if (register_port(global_port_table, port) != REND_SUCCESS) {
-                delete_message_port_structure(port);
-                return NULL;
-        }
+        unlock_cas(&proc->thread_list_lock);
         return port;
 }
 
-void proc_unregister_wait_port(pid_t pid)
+void proc_destroy_wait_port(linux_proc_resource_t* proc)
 {
-        char port_name[PROC_WAIT_PORT_NAME_MAX];
+        Message_Port_t* port;
+        error_t e;
 
-        if (!global_port_table || pid <= 0) {
+        if (!proc)
+                return;
+
+        lock_cas(&proc->thread_list_lock);
+        port = proc->wait_port;
+        proc->wait_port = NULL;
+        unlock_cas(&proc->thread_list_lock);
+
+        if (!port)
+                return;
+
+        e = close_port(port);
+        if (e != REND_SUCCESS) {
+                /* Prefer leak over free while not CLOSED. */
                 return;
         }
-        if (proc_format_wait_port_name(port_name, sizeof(port_name), pid)
-            == 0) {
-                return;
-        }
-        (void)unregister_port(global_port_table, port_name);
+        ref_put(&port->refcount, free_message_port_ref);
 }
 
 void proc_registry_init(void)
@@ -274,8 +260,9 @@ bool proc_has_wait_reaper(linux_proc_resource_t* proc)
         if (!proc)
                 return false;
         /*
-         * Link A only when a live parent owns wait_port. Init-adopted (ppid 0)
-         * and orphaned-with-dead-parent use link B — see EXIT_CLEAN.md.
+         * Link A only when a live parent exists (anonymous wait_port on that
+         * proc). Init-adopted (ppid 0) and orphaned-with-dead-parent use link
+         * B — see EXIT_CLEAN.md.
          */
         return proc->ppid > 0 && find_proc_by_pid(proc->ppid) != NULL;
 }

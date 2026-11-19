@@ -6,6 +6,7 @@
 #include <rendezvos/ipc/ipc.h>
 #include <rendezvos/ipc/kmsg.h>
 #include <rendezvos/ipc/message.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/smp/percpu.h>
 #include <rendezvos/task/thread.h>
@@ -16,7 +17,7 @@ static void linux_clean_log_lookup_miss(const char* what)
 {
         Thread_Base* self = get_cpu_current_thread();
         Task_Manager* tm = percpu(core_tm);
-        Message_Port_t* via_table = NULL;
+        Named_Message_Port_t* via_table = NULL;
 
         if (global_port_table) {
                 via_table = port_table_lookup(global_port_table,
@@ -34,35 +35,35 @@ static void linux_clean_log_lookup_miss(const char* what)
                  (u64)percpu(cpu_number));
 
         if (via_table)
-                ref_put(&via_table->refcount, free_message_port_ref);
+                ref_put(&via_table->refcount, free_named_message_port_ref);
 }
 
-static error_t linux_clean_deliver_message(Message_t* msg, Message_Port_t* port)
+static error_t linux_clean_deliver_message(Message_t* msg, Named_Message_Port_t* port)
 {
         error_t e;
 
         e = enqueue_msg_for_send(msg);
         if (e != REND_SUCCESS) {
                 ref_put(&msg->ms_queue_node.refcount, free_message_ref);
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 pr_error("[clean_ipc] enqueue_msg_for_send failed e=%d\n",
                          (int)e);
                 return e;
         }
 
-        e = send_msg(port);
-        ref_put(&port->refcount, free_message_port_ref);
+        e = named_port_send_msg(port);
+        ref_put(&port->refcount, free_named_message_port_ref);
         if (e == -E_REND_PORT_CLOSED)
                 return REND_SUCCESS;
         if (e != REND_SUCCESS) {
-                pr_error("[clean_ipc] send_msg failed e=%d\n", (int)e);
+                pr_error("[clean_ipc] named_port_send_msg failed e=%d\n", (int)e);
         }
         return e;
 }
 
 error_t linux_clean_send_thread_reap(Thread_Base* thread, i64 exit_code)
 {
-        Message_Port_t* port;
+        Named_Message_Port_t* port;
         Msg_Data_t* md;
         Message_t* msg;
 
@@ -81,7 +82,7 @@ error_t linux_clean_send_thread_reap(Thread_Base* thread, i64 exit_code)
                          thread,
                          exit_code);
         if (!md) {
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 pr_error("[clean_ipc] THREAD_REAP kmsg_create failed\n");
                 return -E_RENDEZVOS;
         }
@@ -89,7 +90,7 @@ error_t linux_clean_send_thread_reap(Thread_Base* thread, i64 exit_code)
         msg = create_message_with_msg(md);
         ref_put(&md->refcount, md->free_data);
         if (!msg) {
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 return -E_RENDEZVOS;
         }
 

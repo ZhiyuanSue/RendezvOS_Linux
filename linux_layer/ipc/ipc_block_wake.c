@@ -10,16 +10,16 @@
 #include <rendezvos/ipc/message.h>
 #include <rendezvos/task/thread.h>
 
-bool linux_ipc_kmsg_is_port_closed(Message_Port_t *port, const Message_t *msg)
+bool linux_ipc_kmsg_is_port_closed(u32 service_id, const Message_t *msg)
 {
         const kmsg_t *km;
 
-        if (!port || !msg) {
+        if (!msg) {
                 return false;
         }
 
         km = kmsg_from_msg(msg);
-        if (!km || km->hdr.module != port->service_id) {
+        if (!km || km->hdr.module != service_id) {
                 return false;
         }
         return km->hdr.opcode == KMSG_OP_SYSTEM_PORT_CLOSED;
