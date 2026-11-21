@@ -20,7 +20,25 @@ typedef struct linux_signal_restore {
         u64 saved_user_pc;
         u64 saved_user_sp;
         linux_signal_restore_arch_t arch;
+        /*
+         * Interrupted FP/SIMD buffer (ARCH_FP_BUF_SIZE); fp_state_save
+         * writes the aligned window in place. NULL if not captured.
+         */
+        void *fp_state;
+        size_t fp_state_len;
 } linux_signal_restore_t;
+
+/** Release rs->fp_state if any (idempotent). */
+void linux_signal_restore_drop_fp(linux_signal_restore_t *rs);
+/**
+ * Capture live FP into a new rs->fp_state buffer (fp_state_save).
+ * @p th is the interrupted thread (must be current for HW correctness).
+ */
+error_t linux_signal_restore_save_fp(Thread_Base *th, linux_signal_restore_t *rs);
+/**
+ * Restore FP from rs->fp_state (fp_state_restore), then drop the buffer.
+ */
+error_t linux_signal_restore_load_fp(Thread_Base *th, linux_signal_restore_t *rs);
 
 typedef struct linux_signal_proc_state {
         sigaction_t dispositions[NSIG];

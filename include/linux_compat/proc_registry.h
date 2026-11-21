@@ -6,8 +6,7 @@
 #include <linux_compat/proc_compat.h>
 #include <rendezvos/ipc/port.h>
 
-#define PROC_PID_STR_MAX        16
-#define PROC_WAIT_PORT_NAME_MAX 32
+#define PROC_PID_STR_MAX 16
 /** Linear scan cap for reparent / live-child lookup (TODO: reverse index). */
 #define PROC_PID_SCAN_MAX 4096
 
@@ -19,11 +18,14 @@ void proc_registry_init(void);
 
 size_t proc_format_pid(char* buf, size_t bufsize, pid_t pid);
 
-size_t proc_format_wait_port_name(char* buf, size_t bufsize, pid_t pid);
+/*
+ * Hold a ref on @p proc's anonymous wait_port (create on first use).
+ * Caller @c ref_put(..., free_message_port_ref).
+ */
+Message_Port_t* proc_get_or_create_wait_port(linux_proc_resource_t* proc);
 
-Message_Port_t* proc_get_or_create_wait_port(pid_t pid);
-
-void proc_unregister_wait_port(pid_t pid);
+/** Close and drop @p proc->wait_port (idempotent). */
+void proc_destroy_wait_port(linux_proc_resource_t* proc);
 
 error_t register_process(linux_proc_resource_t* proc);
 
@@ -42,7 +44,7 @@ void unregister_process(linux_proc_resource_t* proc);
 void proc_reparent_children(pid_t old_ppid, pid_t new_ppid);
 
 /*
- * Link A: live parent can wait4 on wait_port_<ppid>.
+ * Link A: live parent owns an anonymous wait_port for wait4.
  * ppid==0 or dead parent → Link B (clean inline reap). See EXIT_CLEAN.md.
  */
 bool proc_has_wait_reaper(linux_proc_resource_t* proc);

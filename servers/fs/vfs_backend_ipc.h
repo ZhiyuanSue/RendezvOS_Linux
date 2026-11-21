@@ -43,13 +43,13 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req);
 error_t vfs_backend_ipc_coop_nested(ipc_rpc_coop_job_t *job,
                                     vfs_backend_req_t *req);
 
-i64 vfs_backend_ipc_rpc_handler(u16 opcode, const kmsg_t *km,
+i64 vfs_backend_ipc_rpc_handler(u32 opcode, const kmsg_t *km,
                                 char **reply_port_out,
                                 vfs_backend_service_fn service);
 
 error_t vfs_backend_ipc_server_spawn(const char *port_name,
                                      const char *thread_name,
-                                     u16 *service_id_out,
+                                     u32 *service_id_out,
                                      Thread_Base **thread_out,
                                      void (*thread_entry)(void));
 
@@ -64,7 +64,7 @@ i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
  * @q must be unique per server thread.
  */
 void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
-                                      u16 service_id,
+                                      u32 service_id,
                                       ipc_rpc_coop_queue_t *q,
                                       vfs_backend_service_fn service);
 
@@ -73,14 +73,14 @@ void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
  * Returns <0 if register failed; otherwise does not return (blocks in loop).
  */
 i64 vfs_backend_ipc_leaf_run(const char *port_name, const char *fstype,
-                             u32 caps, u32 reg_flags, u16 service_id,
+                             u32 caps, u32 reg_flags, u32 service_id,
                              ipc_rpc_coop_queue_t *q,
                              vfs_backend_service_fn service);
 
 /* Idempotent spawn used by DEFINE_INIT leaf backends. */
 error_t vfs_backend_ipc_leaf_spawn(const char *port_name,
                                    const char *thread_name,
-                                   const char *log_tag, u16 *service_id_out,
+                                   const char *log_tag, u32 *service_id_out,
                                    Thread_Base **thread_out,
                                    void (*thread_entry)(void),
                                    bool *once_done);

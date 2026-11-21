@@ -171,7 +171,7 @@ static i64 wait4_handle_port_msg(linux_proc_resource_t *parent, i32 want_pid,
                 return 0;
         }
 
-        if (linux_ipc_kmsg_is_port_closed(wait_port, msg)) {
+        if (linux_ipc_kmsg_is_port_closed(wait_port->service_id, msg)) {
                 ref_put(&msg->ms_queue_node.refcount, free_message_ref);
                 return -LINUX_EINTR;
         }
@@ -202,7 +202,7 @@ static i64 wait4_block_on_port(linux_proc_resource_t *parent, i32 pid,
         Thread_Base *self = get_cpu_current_thread();
         i64 ret;
 
-        wait_port = proc_get_or_create_wait_port(parent->pid);
+        wait_port = proc_get_or_create_wait_port(parent);
         if (!wait_port) {
                 pr_error("[PROC] wait4: Failed to get wait port\n");
                 return -LINUX_EAGAIN;
@@ -214,12 +214,12 @@ static i64 wait4_block_on_port(linux_proc_resource_t *parent, i32 pid,
 
                 ret = wait4_try_pending(parent, pid, user_wstatus);
                 if (ret != 0) {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                         return ret;
                 }
 
                 if (self && linux_signal_wait4_should_return_eintr(self)) {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                         return -LINUX_EINTR;
                 }
 
@@ -232,7 +232,7 @@ static i64 wait4_block_on_port(linux_proc_resource_t *parent, i32 pid,
                                 parent, pid, user_wstatus, wait_port, msg, self);
                         if (ret != 0) {
                                 ref_put(&wait_port->refcount,
-                                        free_named_message_port_ref);
+                                        free_message_port_ref);
                                 return ret;
                         }
                         continue;
@@ -240,17 +240,17 @@ static i64 wait4_block_on_port(linux_proc_resource_t *parent, i32 pid,
 
                 ret = wait4_try_pending(parent, pid, user_wstatus);
                 if (ret != 0) {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                         return ret;
                 }
 
                 recv_e = recv_msg(wait_port);
                 if (recv_e == -E_REND_PORT_CLOSED) {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                         return -LINUX_EINTR;
                 }
                 if (recv_e != REND_SUCCESS) {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                         pr_error(
                                 "[PROC] wait4: recv_msg on wait_port failed e=%d\n",
                                 (int)recv_e);
@@ -264,7 +264,7 @@ static i64 wait4_block_on_port(linux_proc_resource_t *parent, i32 pid,
                 ret = wait4_handle_port_msg(
                         parent, pid, user_wstatus, wait_port, msg, self);
                 if (ret != 0) {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                         return ret;
                 }
         }
@@ -288,7 +288,7 @@ i64 sys_wait4(i32 pid, u64 user_wstatus, i32 options, u64 user_rusage)
         if (ret != 0)
                 return ret;
 
-        wait_port = proc_get_or_create_wait_port(parent->pid);
+        wait_port = proc_get_or_create_wait_port(parent);
         if (!wait_port) {
                 pr_error("[PROC] wait4: Failed to get wait port\n");
                 return -LINUX_EAGAIN;
@@ -302,7 +302,7 @@ i64 sys_wait4(i32 pid, u64 user_wstatus, i32 options, u64 user_rusage)
                         ret = wait4_handle_port_msg(
                                 parent, pid, user_wstatus, wait_port, msg, self);
                         if (ret != 0) {
-                                ref_put(&wait_port->refcount, free_named_message_port_ref);
+                                ref_put(&wait_port->refcount, free_message_port_ref);
                                 return ret;
                         }
                 }
@@ -310,16 +310,16 @@ i64 sys_wait4(i32 pid, u64 user_wstatus, i32 options, u64 user_rusage)
 
         if (options & LINUX_WNOHANG) {
                 ret = wait4_has_live_child(pid, parent) ? 0 : -LINUX_ECHILD;
-                ref_put(&wait_port->refcount, free_named_message_port_ref);
+                ref_put(&wait_port->refcount, free_message_port_ref);
                 return ret;
         }
 
         if (!wait4_has_live_child(pid, parent)) {
-                ref_put(&wait_port->refcount, free_named_message_port_ref);
+                ref_put(&wait_port->refcount, free_message_port_ref);
                 return -LINUX_ECHILD;
         }
 
-        ref_put(&wait_port->refcount, free_named_message_port_ref);
+        ref_put(&wait_port->refcount, free_message_port_ref);
         return wait4_block_on_port(parent, pid, user_wstatus);
 }
 

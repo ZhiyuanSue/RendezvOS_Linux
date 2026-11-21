@@ -28,6 +28,72 @@ static void linux_signal_init_proc_state(linux_signal_proc_state_t *ps)
         }
 }
 
+void linux_signal_restore_drop_fp(linux_signal_restore_t *rs)
+{
+        struct allocator *alloc = percpu(kallocator);
+
+        if (!rs || !rs->fp_state) {
+                return;
+        }
+        if (alloc && alloc->m_free) {
+                alloc->m_free(alloc, rs->fp_state);
+        }
+        rs->fp_state = NULL;
+        rs->fp_state_len = 0;
+}
+
+error_t linux_signal_restore_save_fp(Thread_Base *th, linux_signal_restore_t *rs)
+{
+        struct allocator *alloc = percpu(kallocator);
+        size_t len;
+        void *buf;
+        error_t e;
+
+        if (!th || !rs) {
+                return -E_IN_PARAM;
+        }
+        if (!alloc || !alloc->m_alloc) {
+                return -E_REND_NO_MEM;
+        }
+
+        len = arch_fp_state_size();
+        if (len == 0) {
+                return -E_RENDEZVOS;
+        }
+
+        buf = alloc->m_alloc(alloc, len);
+        if (!buf) {
+                return -E_REND_NO_MEM;
+        }
+
+        e = fp_state_save(buf);
+        if (e != REND_SUCCESS) {
+                alloc->m_free(alloc, buf);
+                return e;
+        }
+
+        linux_signal_restore_drop_fp(rs);
+        rs->fp_state = buf;
+        rs->fp_state_len = len;
+        return REND_SUCCESS;
+}
+
+error_t linux_signal_restore_load_fp(Thread_Base *th, linux_signal_restore_t *rs)
+{
+        error_t e;
+
+        if (!th || !rs) {
+                return -E_IN_PARAM;
+        }
+        if (!rs->fp_state || rs->fp_state_len == 0) {
+                return -E_IN_PARAM;
+        }
+
+        e = fp_state_restore(rs->fp_state);
+        linux_signal_restore_drop_fp(rs);
+        return e;
+}
+
 static void linux_signal_init_thread_state(linux_signal_thread_state_t *ts)
 {
         if (!ts) {
@@ -39,6 +105,7 @@ static void linux_signal_init_thread_state(linux_signal_thread_state_t *ts)
         memset(&ts->alt_stack, 0, sizeof(ts->alt_stack));
         ts->saved_main_sp = 0;
         ts->signal_inflight = 0;
+        /* Fresh or already drop_fp'd; do not free a garbage pointer here. */
         memset(&ts->signal_restore, 0, sizeof(ts->signal_restore));
 }
 
@@ -93,6 +160,7 @@ static void linux_signal_thread_free(linux_signal_thread_state_t *ts)
                 return;
         }
 
+        linux_signal_restore_drop_fp(&ts->signal_restore);
         alloc->m_free(alloc, ts);
 }
 
@@ -319,6 +387,10 @@ void linux_signal_reinit_proc_state(linux_signal_proc_state_t *ps)
 
 void linux_signal_reinit_thread_state(linux_signal_thread_state_t *ts)
 {
+        if (!ts) {
+                return;
+        }
+        linux_signal_restore_drop_fp(&ts->signal_restore);
         linux_signal_init_thread_state(ts);
 }
 

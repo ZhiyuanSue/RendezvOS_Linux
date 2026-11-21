@@ -9,9 +9,10 @@
 #include <linux_compat/proc_compat.h>
 #include <modules/log/log.h>
 #include <rendezvos/smp/percpu.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/task/thread.h>
 
-static Message_Port_t* vfs_get_or_create_client_port(void)
+static Named_Message_Port_t* vfs_get_or_create_client_port(void)
 {
         linux_proc_resource_t* current = linux_current_proc();
         char port_name[VFS_CLIENT_PORT_NAME_MAX];
@@ -31,11 +32,11 @@ static Message_Port_t* vfs_get_or_create_client_port(void)
         return ipc_rpc_port_lookup_or_create(port_name);
 }
 
-i64 vfs_ipc_request_response(u16 opcode, const char* fmt, ...)
+i64 vfs_ipc_request_response(u32 opcode, const char* fmt, ...)
 {
         linux_proc_resource_t* current = linux_current_proc();
-        Message_Port_t* vfs_port;
-        Message_Port_t* client_port;
+        Named_Message_Port_t* vfs_port;
+        Named_Message_Port_t* client_port;
         va_list ap;
         i64 ret;
 

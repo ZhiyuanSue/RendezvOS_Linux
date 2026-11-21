@@ -58,6 +58,12 @@ typedef struct linux_proc_resource {
         struct list_entry pending_exits;
 
         /*
+         * Anonymous wait4 rendezvous (owned create ref). Not in the global
+         * port table — EXIT_NOTIFY / WAIT_INTERRUPT use this pointer.
+         */
+        Message_Port_t *wait_port;
+
+        /*
          * Heap-backed Linux state (append = pointer only).
          */
         linux_signal_proc_state_t *signal;

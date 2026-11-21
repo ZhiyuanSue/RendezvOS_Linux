@@ -6,6 +6,7 @@
 #include <rendezvos/ipc/ipc.h>
 #include <rendezvos/ipc/kmsg.h>
 #include <rendezvos/ipc/message.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/smp/percpu.h>
 #include <rendezvos/task/thread.h>
@@ -16,7 +17,7 @@ static void linux_clean_log_lookup_miss(const char* what)
 {
         Thread_Base* self = get_cpu_current_thread();
         Task_Manager* tm = percpu(core_tm);
-        Message_Port_t* via_table = NULL;
+        Named_Message_Port_t* via_table = NULL;
 
         if (global_port_table) {
                 via_table = port_table_lookup(global_port_table,
@@ -37,7 +38,7 @@ static void linux_clean_log_lookup_miss(const char* what)
                 ref_put(&via_table->refcount, free_named_message_port_ref);
 }
 
-static error_t linux_clean_deliver_message(Message_t* msg, Message_Port_t* port)
+static error_t linux_clean_deliver_message(Message_t* msg, Named_Message_Port_t* port)
 {
         error_t e;
 
@@ -50,19 +51,19 @@ static error_t linux_clean_deliver_message(Message_t* msg, Message_Port_t* port)
                 return e;
         }
 
-        e = send_msg(port);
+        e = named_port_send_msg(port);
         ref_put(&port->refcount, free_named_message_port_ref);
         if (e == -E_REND_PORT_CLOSED)
                 return REND_SUCCESS;
         if (e != REND_SUCCESS) {
-                pr_error("[clean_ipc] send_msg failed e=%d\n", (int)e);
+                pr_error("[clean_ipc] named_port_send_msg failed e=%d\n", (int)e);
         }
         return e;
 }
 
 error_t linux_clean_send_thread_reap(Thread_Base* thread, i64 exit_code)
 {
-        Message_Port_t* port;
+        Named_Message_Port_t* port;
         Msg_Data_t* md;
         Message_t* msg;
 

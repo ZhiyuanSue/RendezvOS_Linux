@@ -11,6 +11,7 @@
 #include <rendezvos/ipc/ipc.h>
 #include <rendezvos/ipc/kmsg.h>
 #include <rendezvos/ipc/message.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/task/thread.h>
 #include <rendezvos/task/thread_loader.h>
@@ -35,7 +36,7 @@ DEFINE_PER_CPU(bool, clean_exit_notify_jobs_ready);
 static char clean_server_thread_name[] = "clean_server_thread";
 
 /* Shared clean_listen: one port, one service_id; table pin only after register. */
-static u16 clean_server_service_id;
+static u32 clean_server_service_id;
 static bool clean_server_service_id_valid;
 
 /*
@@ -364,7 +365,7 @@ static void clean_handle_thread_reap(const kmsg_t *km)
         (void)linux_proc_put(proc);
 }
 
-static void clean_handle_message(Message_t *msg, u16 service_id)
+static void clean_handle_message(Message_t *msg, u32 service_id)
 {
         const kmsg_t *km;
 
@@ -402,7 +403,7 @@ static void clean_handle_message(Message_t *msg, u16 service_id)
  */
 static void clean_server_ensure_port(void)
 {
-        Message_Port_t *port;
+        Named_Message_Port_t *port;
         error_t err;
 
         if (!global_port_table) {
@@ -423,15 +424,15 @@ static void clean_server_ensure_port(void)
                 return;
         }
 
-        port = (Message_Port_t *)create_named_message_port(CLEAN_SERVER_PORT_NAME, NULL, NULL);
+        port = create_named_message_port(CLEAN_SERVER_PORT_NAME, NULL, NULL);
         if (!port) {
                 pr_error("[clean_server] failed to create message port\n");
                 return;
         }
 
-        err = register_named_port(global_port_table, (Named_Message_Port_t *)port);
+        err = register_named_port(global_port_table, port);
         if (err != REND_SUCCESS) {
-                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
+                named_message_port_put_owner_ref(port);
                 port = port_table_lookup(global_port_table,
                                          CLEAN_SERVER_PORT_NAME);
                 if (!port) {
@@ -446,7 +447,7 @@ static void clean_server_ensure_port(void)
                 return;
         }
 
-        named_message_port_put_owner_ref((Named_Message_Port_t *)port);
+        named_message_port_put_owner_ref(port);
         clean_server_service_id = port->service_id;
         clean_server_service_id_valid = true;
         pr_info("[clean_server] registered '%s' service_id=%u (cpu=%lu)\n",

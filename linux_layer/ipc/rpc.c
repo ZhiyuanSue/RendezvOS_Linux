@@ -21,6 +21,7 @@
 #include <rendezvos/ipc/ipc_serial.h>
 #include <rendezvos/ipc/kmsg.h>
 #include <rendezvos/ipc/message.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
 #include <rendezvos/ipc/named_port.h>
 #include <rendezvos/mm/allocator.h>
@@ -178,38 +179,30 @@ size_t ipc_rpc_format_port_name(char* buf, size_t bufsize, const char* prefix,
         return strlen(buf);
 }
 
-Message_Port_t* ipc_rpc_port_lookup_or_create(const char* port_name)
+Named_Message_Port_t* ipc_rpc_port_lookup_or_create(const char* port_name)
 {
-        Message_Port_t* port;
+        Named_Message_Port_t* named;
 
         if (!port_name || !port_name[0] || !global_port_table) {
                 return NULL;
         }
 
-        port = thread_lookup_port(port_name);
-        if (port) {
-                return port;
+        named = thread_lookup_port(port_name);
+        if (named) {
+                return named;
         }
 
-        port = (Message_Port_t *)create_named_message_port(
-                port_name, NULL, &get_cpu_current_thread()->owned_named_ports);
-        if (!port) {
+        named = create_named_message_port(port_name, NULL, NULL);
+        if (!named) {
                 return NULL;
         }
 
-        if (register_named_port(global_port_table, (Named_Message_Port_t *)port)
-            != REND_SUCCESS) {
-                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
-                return NULL;
-        }
-        /* Caller pin is separate from create/ownership (still on owned list). */
-        if (!ref_get_not_zero(&port->refcount)) {
-                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
-                (void)unregister_named_port(global_port_table, port_name);
+        if (register_named_port(global_port_table, named) != REND_SUCCESS) {
+                ref_put(&named->refcount, free_named_message_port_ref);
                 return NULL;
         }
 
-        return port;
+        return named;
 }
 
 void ipc_rpc_unregister_port_by_pid(const char* prefix, pid_t pid)
@@ -234,7 +227,7 @@ void ipc_rpc_unregister_port_name(const char* port_name)
         (void)unregister_named_port(global_port_table, port_name);
 }
 
-static bool ipc_rpc_recv_is_interrupt(Message_Port_t* reply_port,
+static bool ipc_rpc_recv_is_interrupt(Named_Message_Port_t* reply_port,
                                       Message_t* msg)
 {
         const kmsg_t* km;
@@ -281,7 +274,7 @@ static error_t ipc_payload_append_reply_port(u8* payload, u32 cap,
         return REND_SUCCESS;
 }
 
-static Msg_Data_t* ipc_kmsg_create_request(u16 module, u16 opcode,
+static Msg_Data_t* ipc_kmsg_create_request(u32 module, u32 opcode,
                                            const char* fmt,
                                            const char* reply_port, va_list ap)
 {
@@ -354,9 +347,9 @@ static Msg_Data_t* ipc_kmsg_create_request(u16 module, u16 opcode,
         }
 }
 
-static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
-                                 Message_Port_t* reply_port, u16 req_opcode,
-                                 const char* req_fmt, u16 resp_opcode,
+static i64 ipc_rpc_call_va_flags(Named_Message_Port_t* server_port,
+                                 Named_Message_Port_t* reply_port, u32 req_opcode,
+                                 const char* req_fmt, u32 resp_opcode,
                                  const char* resp_fmt, bool interruptible,
                                  va_list ap)
 {
@@ -364,7 +357,7 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
         Message_t* msg;
         error_t err;
         i64 result = 0;
-        u16 module;
+        u32 module;
         const char* rfmt = resp_fmt ? resp_fmt : IPC_RPC_RESP_FMT_DEFAULT;
 
         if (!server_port || !reply_port) {
@@ -374,7 +367,7 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
         /*
          * Interruptible only before the request is committed. After send_msg
          * succeeds, the server (often single-threaded) may already hold work
-         * and will block in send_msg(reply); abandoning recv wedges listen.
+         * and will block in named_port_send_msg(reply); abandoning recv wedges listen.
          */
         if (interruptible && linux_signal_has_deliverable_pending()) {
                 return -LINUX_EINTR;
@@ -383,8 +376,13 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
         module = server_port->service_id;
         ipc_rpc_drain_recv_queue();
 
+        /* reply_port is a named port viewed as anon (COMMON first). */
         msg_data = ipc_kmsg_create_request(
-                module, req_opcode, req_fmt, reply_port->name, ap);
+                module,
+                req_opcode,
+                req_fmt,
+                reply_port->name,
+                ap);
         if (!msg_data) {
                 return -LINUX_EINVAL;
         }
@@ -403,7 +401,7 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
                 return -LINUX_EIO;
         }
 
-        err = send_msg(server_port);
+        err = named_port_send_msg(server_port);
         if (err != REND_SUCCESS) {
                 /* Includes -E_REND_PORT_CLOSED if listen/reply port was closed.
                  */
@@ -416,7 +414,7 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
          * identity → EBR spin). Re-enter recv_msg for non-fatal returns.
          */
         for (;;) {
-                err = recv_msg(reply_port);
+                err = named_port_recv_msg(reply_port);
                 if (err == -E_REND_PORT_CLOSED) {
                         ipc_rpc_drain_recv_queue();
                         return -LINUX_EIO;
@@ -441,7 +439,7 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
                         continue;
                 }
 
-                if (linux_ipc_kmsg_is_port_closed(reply_port, msg)) {
+                if (linux_ipc_kmsg_is_port_closed(reply_port->service_id, msg)) {
                         ref_put(&msg->ms_queue_node.refcount, free_message_ref);
                         return -LINUX_EIO;
                 }
@@ -472,8 +470,8 @@ static i64 ipc_rpc_call_va_flags(Message_Port_t* server_port,
         }
 }
 
-i64 ipc_rpc_call_va(Message_Port_t* server_port, Message_Port_t* reply_port,
-                    u16 req_opcode, const char* req_fmt, u16 resp_opcode,
+i64 ipc_rpc_call_va(Named_Message_Port_t* server_port, Named_Message_Port_t* reply_port,
+                    u32 req_opcode, const char* req_fmt, u32 resp_opcode,
                     const char* resp_fmt, va_list ap)
 {
         return ipc_rpc_call_va_flags(server_port,
@@ -486,9 +484,9 @@ i64 ipc_rpc_call_va(Message_Port_t* server_port, Message_Port_t* reply_port,
                                      ap);
 }
 
-i64 ipc_rpc_call_va_uninterruptible(Message_Port_t* server_port,
-                                    Message_Port_t* reply_port, u16 req_opcode,
-                                    const char* req_fmt, u16 resp_opcode,
+i64 ipc_rpc_call_va_uninterruptible(Named_Message_Port_t* server_port,
+                                    Named_Message_Port_t* reply_port, u32 req_opcode,
+                                    const char* req_fmt, u32 resp_opcode,
                                     const char* resp_fmt, va_list ap)
 {
         return ipc_rpc_call_va_flags(server_port,
@@ -501,8 +499,8 @@ i64 ipc_rpc_call_va_uninterruptible(Message_Port_t* server_port,
                                      ap);
 }
 
-i64 ipc_rpc_call(Message_Port_t* server_port, Message_Port_t* reply_port,
-                 u16 req_opcode, const char* req_fmt, ...)
+i64 ipc_rpc_call(Named_Message_Port_t* server_port, Named_Message_Port_t* reply_port,
+                 u32 req_opcode, const char* req_fmt, ...)
 {
         va_list ap;
         i64 ret;
@@ -520,11 +518,11 @@ i64 ipc_rpc_call(Message_Port_t* server_port, Message_Port_t* reply_port,
 }
 
 i64 ipc_rpc_call_named_va(const char* server_port_name,
-                          Message_Port_t* reply_port, u16 req_opcode,
-                          const char* req_fmt, u16 resp_opcode,
+                          Named_Message_Port_t* reply_port, u32 req_opcode,
+                          const char* req_fmt, u32 resp_opcode,
                           const char* resp_fmt, va_list ap)
 {
-        Message_Port_t* server_port;
+        Named_Message_Port_t* server_port;
         i64 ret;
 
         if (!server_port_name || !reply_port) {
@@ -547,8 +545,8 @@ i64 ipc_rpc_call_named_va(const char* server_port_name,
         return ret;
 }
 
-i64 ipc_rpc_call_named(const char* server_port_name, Message_Port_t* reply_port,
-                       u16 req_opcode, const char* req_fmt, ...)
+i64 ipc_rpc_call_named(const char* server_port_name, Named_Message_Port_t* reply_port,
+                       u32 req_opcode, const char* req_fmt, ...)
 {
         va_list ap;
         i64 ret;
@@ -566,10 +564,10 @@ i64 ipc_rpc_call_named(const char* server_port_name, Message_Port_t* reply_port,
 }
 
 i64 ipc_rpc_call_named_uninterruptible(const char* server_port_name,
-                                       Message_Port_t* reply_port,
-                                       u16 req_opcode, const char* req_fmt, ...)
+                                       Named_Message_Port_t* reply_port,
+                                       u32 req_opcode, const char* req_fmt, ...)
 {
-        Message_Port_t* server_port;
+        Named_Message_Port_t* server_port;
         va_list ap;
         i64 ret;
 
@@ -605,10 +603,10 @@ i64 ipc_rpc_call_named_uninterruptible(const char* server_port_name,
  * -E_REND_NO_MSG / -E_REND_AGAIN: payload was not delivered — rebuild and
  * retry (not a duplicate). Other post-send errors: fail (listen continues).
  */
-bool ipc_rpc_send_reply(u16 module, u16 resp_opcode, const char* resp_fmt,
+bool ipc_rpc_send_reply(u32 module, u32 resp_opcode, const char* resp_fmt,
                         const char* reply_port_name, i64 result)
 {
-        Message_Port_t* reply_port;
+        Named_Message_Port_t* reply_port;
         Msg_Data_t* resp_data;
         Message_t* resp_msg;
         error_t send_err;
@@ -653,7 +651,7 @@ bool ipc_rpc_send_reply(u16 module, u16 resp_opcode, const char* resp_fmt,
                  * until rendezvous. PORT_CLOSED: client tore down; core
                  * dropped the orphan — treat as handled.
                  */
-                send_err = send_msg(reply_port);
+                send_err = named_port_send_msg(reply_port);
                 ref_put(&reply_port->refcount, free_named_message_port_ref);
                 if (send_err == REND_SUCCESS
                     || send_err == -E_REND_PORT_CLOSED) {
@@ -677,8 +675,8 @@ bool ipc_rpc_send_reply(u16 module, u16 resp_opcode, const char* resp_fmt,
         }
 }
 
-void ipc_rpc_reply(const kmsg_t* km, const char* reply_port_name, u16 module,
-                   u16 resp_opcode, const char* resp_fmt, i64 result)
+void ipc_rpc_reply(const kmsg_t* km, const char* reply_port_name, u32 module,
+                   u32 resp_opcode, const char* resp_fmt, i64 result)
 {
         char reply_copy[PORT_NAME_LEN_MAX];
         const char* reply = reply_port_name;
@@ -708,9 +706,9 @@ void ipc_rpc_reply(const kmsg_t* km, const char* reply_port_name, u16 module,
         }
 }
 
-static Message_Port_t* ipc_server_coop_lookup(const char* listen_port_name)
+static Named_Message_Port_t* ipc_server_coop_lookup(const char* listen_port_name)
 {
-        Message_Port_t* port = NULL;
+        Named_Message_Port_t* port = NULL;
 
         while (!port) {
                 port = thread_lookup_port(listen_port_name);
@@ -721,11 +719,11 @@ static Message_Port_t* ipc_server_coop_lookup(const char* listen_port_name)
         return port;
 }
 
-static void ipc_server_coop_drain(Message_Port_t** port_io,
+static void ipc_server_coop_drain(Named_Message_Port_t** port_io,
                                   const char* listen_port_name,
                                   ipc_server_message_fn_t on_message)
 {
-        Message_Port_t* port = *port_io;
+        Named_Message_Port_t* port = *port_io;
 
         while (1) {
                 Message_t* msg = dequeue_recv_msg();
@@ -733,7 +731,7 @@ static void ipc_server_coop_drain(Message_Port_t** port_io,
                 if (!msg) {
                         break;
                 }
-                if (linux_ipc_kmsg_is_port_closed(port, msg)) {
+                if (linux_ipc_kmsg_is_port_closed(port->service_id, msg)) {
                         ref_put(&msg->ms_queue_node.refcount, free_message_ref);
                         ref_put(&port->refcount, free_named_message_port_ref);
                         *port_io = ipc_server_coop_lookup(listen_port_name);
@@ -748,7 +746,7 @@ void ipc_server_coop_loop(const char* listen_port_name,
                           ipc_server_message_fn_t on_message,
                           ipc_server_poll_fn_t poll_pending, void* poll_ctx)
 {
-        Message_Port_t* port;
+        Named_Message_Port_t* port;
 
         if (!listen_port_name || !on_message) {
                 return;
@@ -768,7 +766,7 @@ void ipc_server_coop_loop(const char* listen_port_name,
                 if (poll_pending)
                         parked_pending = poll_pending(poll_ctx);
 
-                ret = ipc_try_recv_msg(port);
+                ret = named_port_try_recv_msg(port);
                 if (ret == REND_SUCCESS) {
                         ipc_server_coop_drain(
                                 &port, listen_port_name, on_message);
@@ -786,7 +784,7 @@ void ipc_server_coop_loop(const char* listen_port_name,
                         continue;
                 }
 
-                ret = recv_msg(port);
+                ret = named_port_recv_msg(port);
                 if (ret != REND_SUCCESS) {
                         if (ret == -E_REND_PORT_CLOSED) {
                                 ref_put(&port->refcount, free_named_message_port_ref);
@@ -1050,10 +1048,10 @@ static error_t ipc_rpc_coop_enqueue_kmsg(Msg_Data_t* md)
 
 error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
                                     const char* server_port_name,
-                                    u16 req_opcode, const char* req_fmt,
+                                    u32 req_opcode, const char* req_fmt,
                                     va_list ap)
 {
-        Message_Port_t* server;
+        Named_Message_Port_t* server;
         Msg_Data_t* md;
         error_t e;
         static u64 nest_cookie_seq;
@@ -1069,7 +1067,7 @@ error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
                 server = thread_lookup_port(job->nested_server);
                 if (!server)
                         return -E_RENDEZVOS;
-                e = ipc_try_send_msg(server);
+                e = named_port_try_send_msg(server);
                 ref_put(&server->refcount, free_named_message_port_ref);
                 if (e == REND_SUCCESS) {
                         job->reply_payload_queued = false;
@@ -1128,7 +1126,7 @@ error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
         job->q->send_owner = job;
         job->state = IPC_RPC_COOP_ST_NESTED_SEND;
 
-        e = ipc_try_send_msg(server);
+        e = named_port_try_send_msg(server);
         ref_put(&server->refcount, free_named_message_port_ref);
         if (e == REND_SUCCESS) {
                 job->reply_payload_queued = false;
@@ -1146,7 +1144,7 @@ error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
 }
 
 error_t ipc_rpc_coop_nested_call(ipc_rpc_coop_job_t* job,
-                                 const char* server_port_name, u16 req_opcode,
+                                 const char* server_port_name, u32 req_opcode,
                                  const char* req_fmt, ...)
 {
         va_list ap;
@@ -1163,10 +1161,10 @@ error_t ipc_rpc_coop_nested_call(ipc_rpc_coop_job_t* job,
 }
 
 static error_t ipc_rpc_coop_try_client_reply(ipc_rpc_coop_job_t* job,
-                                             u16 module, u16 resp_opcode,
+                                             u32 module, u32 resp_opcode,
                                              const char* resp_fmt)
 {
-        Message_Port_t* reply_port;
+        Named_Message_Port_t* reply_port;
         Msg_Data_t* md;
         error_t e;
         const char* rfmt = resp_fmt ? resp_fmt : IPC_RPC_RESP_FMT_DEFAULT;
@@ -1201,7 +1199,7 @@ static error_t ipc_rpc_coop_try_client_reply(ipc_rpc_coop_job_t* job,
                 return REND_SUCCESS;
         }
 
-        e = ipc_try_send_msg(reply_port);
+        e = named_port_try_send_msg(reply_port);
         ref_put(&reply_port->refcount, free_named_message_port_ref);
         if (e == REND_SUCCESS || e == -E_REND_PORT_CLOSED) {
                 job->reply_payload_queued = false;
@@ -1267,8 +1265,8 @@ bool ipc_rpc_coop_try_apply_nest_resp(ipc_rpc_coop_queue_t* q, Message_t* msg)
         return true;
 }
 
-void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u16 module,
-                             u16 resp_opcode, const char* resp_fmt)
+void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u32 module,
+                             u32 resp_opcode, const char* resp_fmt)
 {
         struct list_entry* pos;
         struct list_entry* n;
@@ -1283,7 +1281,7 @@ void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u16 module,
                 error_t e;
 
                 if (job->state == IPC_RPC_COOP_ST_NESTED_SEND) {
-                        Message_Port_t* server;
+                        Named_Message_Port_t* server;
 
                         if (q->send_owner != job)
                                 continue;
@@ -1295,7 +1293,7 @@ void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u16 module,
                                 ipc_rpc_coop_job_set_result(job, -LINUX_EIO);
                                 continue;
                         }
-                        e = ipc_try_send_msg(server);
+                        e = named_port_try_send_msg(server);
                         ref_put(&server->refcount, free_named_message_port_ref);
                         if (e == REND_SUCCESS) {
                                 job->reply_payload_queued = false;
@@ -1332,20 +1330,20 @@ void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u16 module,
  * Handle one dequeued listen message (already classified as non-nest-reply).
  * Returns true if @port was refreshed (caller should break drain loop).
  */
-static bool ipc_rpc_coop_accept_one(Message_Port_t** port_io,
-                                    const char* listen_port_name, u16 service_id,
-                                    u16 resp_opcode, const char* resp_fmt,
+static bool ipc_rpc_coop_accept_one(Named_Message_Port_t** port_io,
+                                    const char* listen_port_name, u32 service_id,
+                                    u32 resp_opcode, const char* resp_fmt,
                                     ipc_rpc_coop_handler_t handler,
                                     ipc_rpc_coop_queue_t* q, Message_t* msg)
 {
-        Message_Port_t* port = *port_io;
+        Named_Message_Port_t* port = *port_io;
         const kmsg_t* km;
         const char* reply_name;
         ipc_rpc_coop_job_t* job;
         i64 result = 0;
         ipc_rpc_coop_disp_t disp;
 
-        if (linux_ipc_kmsg_is_port_closed(port, msg)) {
+        if (linux_ipc_kmsg_is_port_closed(port->service_id, msg)) {
                 ref_put(&msg->ms_queue_node.refcount, free_message_ref);
                 ref_put(&port->refcount, free_named_message_port_ref);
                 *port_io = ipc_server_coop_lookup(listen_port_name);
@@ -1391,9 +1389,9 @@ static bool ipc_rpc_coop_accept_one(Message_Port_t** port_io,
         return false;
 }
 
-static void ipc_rpc_coop_drain_recv(Message_Port_t** port_io,
-                                    const char* listen_port_name, u16 service_id,
-                                    u16 resp_opcode, const char* resp_fmt,
+static void ipc_rpc_coop_drain_recv(Named_Message_Port_t** port_io,
+                                    const char* listen_port_name, u32 service_id,
+                                    u32 resp_opcode, const char* resp_fmt,
                                     ipc_rpc_coop_handler_t handler,
                                     ipc_rpc_coop_queue_t* q)
 {
@@ -1418,14 +1416,14 @@ static void ipc_rpc_coop_drain_recv(Message_Port_t** port_io,
         }
 }
 
-void ipc_rpc_coop_server_loop(const char* listen_port_name, u16 service_id,
-                              u16 resp_opcode, const char* resp_fmt,
+void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
+                              u32 resp_opcode, const char* resp_fmt,
                               ipc_rpc_coop_handler_t handler,
                               ipc_rpc_coop_queue_t* q,
                               ipc_server_poll_fn_t poll_extra,
                               void* poll_extra_ctx)
 {
-        Message_Port_t* port;
+        Named_Message_Port_t* port;
 
         if (!listen_port_name || !handler || !q)
                 return;
@@ -1461,7 +1459,7 @@ void ipc_rpc_coop_server_loop(const char* listen_port_name, u16 service_id,
                 if (poll_extra)
                         parked = poll_extra(poll_extra_ctx) || parked;
 
-                ret = ipc_try_recv_msg(port);
+                ret = named_port_try_recv_msg(port);
                 if (ret == -E_REND_PORT_CLOSED) {
                         ref_put(&port->refcount, free_named_message_port_ref);
                         port = ipc_server_coop_lookup(listen_port_name);
@@ -1472,7 +1470,7 @@ void ipc_rpc_coop_server_loop(const char* listen_port_name, u16 service_id,
                                 schedule(percpu(core_tm));
                                 continue;
                         }
-                        ret = recv_msg(port);
+                        ret = named_port_recv_msg(port);
                         if (ret == -E_REND_PORT_CLOSED) {
                                 ref_put(&port->refcount, free_named_message_port_ref);
                                 port = ipc_server_coop_lookup(listen_port_name);

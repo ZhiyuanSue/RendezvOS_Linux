@@ -20,6 +20,7 @@
 #include <modules/elf/elf.h>
 #include <modules/log/log.h>
 #include <rendezvos/error.h>
+#include <rendezvos/ipc/port.h>
 #include <rendezvos/mm/allocator.h>
 #include <rendezvos/mm/map_handler.h>
 #include <rendezvos/mm/page_slice.h>
@@ -102,14 +103,13 @@ error_t linux_user_task_prepare_new(linux_proc_resource_t *task, Thread_Base *th
         }
 
         {
-                Message_Port_t *wait_port =
-                        proc_get_or_create_wait_port(task->pid);
+                Message_Port_t *wait_port = proc_get_or_create_wait_port(task);
 
                 if (!wait_port) {
                         pr_warn("[linux_exec] wait_port create failed pid=%d\n",
                                 task->pid);
                 } else {
-                        ref_put(&wait_port->refcount, free_named_message_port_ref);
+                        ref_put(&wait_port->refcount, free_message_port_ref);
                 }
         }
 

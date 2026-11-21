@@ -158,7 +158,7 @@ void linux_proc_fini(linux_proc_resource_t *proc)
         linux_proc_wait_pending_drain(proc);
         pid = proc->pid;
         proc_reparent_children(pid, LINUX_INIT_REAP_PPID);
-        proc_unregister_wait_port(pid);
+        proc_destroy_wait_port(proc);
         ipc_rpc_unregister_port_by_pid(VFS_CLIENT_PORT_PREFIX, pid);
         unregister_process(proc);
         linux_signal_proc_destroy(proc);

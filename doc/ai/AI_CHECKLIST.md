@@ -76,6 +76,7 @@ If any section is missing, review is incomplete.
 - [ ] **Wrapper consistency**: If a wrapper holds a reference, constructor must acquire it before publishing; finalizer must release it.
 - [ ] **Last-ref ownership**: Owned resources are freed only on the last ref, or API must handle multiple teardowns safely.
 - [ ] **Structural isolation**: Before freeing an object, ensure it's detached from traversable structures.
+- [ ] **Recyclable slot ≠ new object**: When the same memory is reused (alloc→unclaim→alloc), do not treat `ref_init(1)` as admission. Use a separate USED/generation gate. If a single owner exclusively mutates the slot while USED, per-slot refcount may be unnecessary; still do not `kfree` the slot if the parent container owns the storage.
 
 **Key principle**: Reference counting requires symmetric acquire/release and clear ownership semantics.
 
@@ -658,3 +659,10 @@ When a new bug pattern appears during review/debug:
   - Fix: wait eligibility = `RUNNING || ZOMBIE`; promote `block_on_send`/`block_on_receive`
     (and `ready`) → zombie once THREAD_REAP message is in the listen handler.
   - Checklist: §0 + EXIT_CLEAN; do not gate block decision on ZOMBIE only.
+
+- 2026-11-12: **Recyclable IRQ entry: USED + enable→free owner window:**
+  - Pattern: slot memory lives with the parent space; `IRQ_ATTR_USED` CAS admits alloc.
+    Owner-exclusive ops from line enable until free; before enable other CPUs may
+    update soft state (migrate). No per-entry refcount; free keeps `irq_handler`.
+    Space keeps transfer-ref + `ops_begin`. `nr_used` inc/dec with USED.
+  - Checklist: §3 (recyclable slot) + §2 (per-CPU ownership).
