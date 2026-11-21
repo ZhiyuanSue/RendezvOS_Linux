@@ -231,7 +231,7 @@ void linux_time_sleep_port_teardown(Thread_Base *thread)
         linux_time_sleep_disarm(&ta->sleep_timer_event);
 
         if (linux_time_sleep_port_name(name, sizeof(name), thread->tid) != 0) {
-                (void)unregister_port(global_port_table, name);
+                (void)unregister_named_port(global_port_table, name);
         }
 
         ta->sleep_port = NULL;

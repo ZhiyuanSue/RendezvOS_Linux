@@ -1,4 +1,5 @@
 #include <modules/log/log.h>
+#include <rendezvos/ipc/named_port.h>
 #include <common/types.h>
 #include <common/string.h>
 #include <common/dsa/list.h>
@@ -33,10 +34,9 @@ DEFINE_PER_CPU(bool, clean_exit_notify_jobs_ready);
 
 static char clean_server_thread_name[] = "clean_server_thread";
 
-/* Shared clean_listen: one port, one service_id, creator pin once. */
+/* Shared clean_listen: one port, one service_id; table pin only after register. */
 static u16 clean_server_service_id;
 static bool clean_server_service_id_valid;
-static Message_Port_t *clean_server_port_owned;
 
 /*
  * Protocol: doc/linux_compat/protocols/EXIT_CLEAN.md (v2)
@@ -398,7 +398,7 @@ static void clean_handle_message(Message_t *msg, u16 service_id)
 
 /*
  * Shared clean_listen: any CPU may create/register (SMP init races).
- * Creator pin stays in clean_server_port_owned (first successful register).
+ * NULL owner; after register drop create — table pin owns the port.
  */
 static void clean_server_ensure_port(void)
 {
@@ -419,19 +419,19 @@ static void clean_server_ensure_port(void)
         if (port) {
                 clean_server_service_id = port->service_id;
                 clean_server_service_id_valid = true;
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 return;
         }
 
-        port = create_message_port(CLEAN_SERVER_PORT_NAME, NULL);
+        port = (Message_Port_t *)create_named_message_port(CLEAN_SERVER_PORT_NAME, NULL, NULL);
         if (!port) {
                 pr_error("[clean_server] failed to create message port\n");
                 return;
         }
 
-        err = register_port(global_port_table, port);
+        err = register_named_port(global_port_table, (Named_Message_Port_t *)port);
         if (err != REND_SUCCESS) {
-                delete_message_port_structure(port);
+                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
                 port = port_table_lookup(global_port_table,
                                          CLEAN_SERVER_PORT_NAME);
                 if (!port) {
@@ -442,11 +442,11 @@ static void clean_server_ensure_port(void)
                 }
                 clean_server_service_id = port->service_id;
                 clean_server_service_id_valid = true;
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 return;
         }
 
-        clean_server_port_owned = port;
+        named_message_port_put_owner_ref((Named_Message_Port_t *)port);
         clean_server_service_id = port->service_id;
         clean_server_service_id_valid = true;
         pr_info("[clean_server] registered '%s' service_id=%u (cpu=%lu)\n",

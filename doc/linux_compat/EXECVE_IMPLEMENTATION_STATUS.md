@@ -58,7 +58,7 @@
 |-------|---------|---------|
 | **3a** | envp on stack | linux_layer only |
 | **3b** | `de_thread` / exit_group semantics | policy in `GOALS_AND_CORE_CONTRACT.md` §3.1 |
-| **3c** | auxv (`AT_PHDR`…`AT_RANDOM`/`AT_HWCAP`/`AT_EXECFN`) | ✅ builder；envp / 真熵仍缺 |
+| **3c** | auxv (`AT_PHDR`…`AT_RANDOM`/`AT_HWCAP`/`AT_EXECFN`) | ✅ builder；envp / 真随机数仍缺 |
 | **3c** | Full `linux_exec_reset_proc_state` | signal dispositions, altstack, blocked mask, thread pending |
 | **3d** | Read ELF from VFS | ✅ static ELF64 via `linux_exec_load_elf_slice` + `vfs_exec_load.c` |
 | **3d** | shebang, `PT_INTERP` | deferred (no dynamic linking) |

@@ -34,7 +34,7 @@ static void linux_clean_log_lookup_miss(const char* what)
                  (u64)percpu(cpu_number));
 
         if (via_table)
-                ref_put(&via_table->refcount, free_message_port_ref);
+                ref_put(&via_table->refcount, free_named_message_port_ref);
 }
 
 static error_t linux_clean_deliver_message(Message_t* msg, Message_Port_t* port)
@@ -44,14 +44,14 @@ static error_t linux_clean_deliver_message(Message_t* msg, Message_Port_t* port)
         e = enqueue_msg_for_send(msg);
         if (e != REND_SUCCESS) {
                 ref_put(&msg->ms_queue_node.refcount, free_message_ref);
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 pr_error("[clean_ipc] enqueue_msg_for_send failed e=%d\n",
                          (int)e);
                 return e;
         }
 
         e = send_msg(port);
-        ref_put(&port->refcount, free_message_port_ref);
+        ref_put(&port->refcount, free_named_message_port_ref);
         if (e == -E_REND_PORT_CLOSED)
                 return REND_SUCCESS;
         if (e != REND_SUCCESS) {
@@ -81,7 +81,7 @@ error_t linux_clean_send_thread_reap(Thread_Base* thread, i64 exit_code)
                          thread,
                          exit_code);
         if (!md) {
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 pr_error("[clean_ipc] THREAD_REAP kmsg_create failed\n");
                 return -E_RENDEZVOS;
         }
@@ -89,7 +89,7 @@ error_t linux_clean_send_thread_reap(Thread_Base* thread, i64 exit_code)
         msg = create_message_with_msg(md);
         ref_put(&md->refcount, md->free_data);
         if (!msg) {
-                ref_put(&port->refcount, free_message_port_ref);
+                ref_put(&port->refcount, free_named_message_port_ref);
                 return -E_RENDEZVOS;
         }
 

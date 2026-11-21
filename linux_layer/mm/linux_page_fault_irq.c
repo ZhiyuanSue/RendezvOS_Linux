@@ -126,39 +126,17 @@ static void linux_compat_deliver_segv_or_fatal(struct trap_frame *tf)
         linux_fatal_user_fault(128 + SIGSEGV);
 }
 
-static void linux_trap_pf_handler(struct trap_frame *tf)
+static void linux_trap_pf_handler(struct trap_info *info)
 {
-        vaddr fault_addr = arch_get_fault_addr(tf);
+        struct trap_frame *tf = info->tf;
+        vaddr fault_addr = info->fault_addr;
         vaddr aligned = ROUND_DOWN(fault_addr, PAGE_SIZE);
         bool page_mapped = false;
         bool in_radix = false;
-
-        /* Get trap-specific information */
-        bool is_write = false;
-        bool is_present = false;
-        bool is_execute = false;
-
-#if defined(_AARCH64_)
-        struct aarch64_trap_info info;
-        arch_populate_trap_info(tf, &info);
-        is_write = info.is_write;
-        is_present = info.is_present;
-        is_execute = info.is_execute;
-#elif defined(_X86_64_)
-        struct x86_64_trap_info info;
-        arch_populate_trap_info(tf, &info);
-        is_write = info.is_write;
-        is_present = info.is_present;
-        is_execute = info.is_execute;
-#else
-#error "Unsupported architecture"
-#endif
-
-        /*
-         * First, determine if this is a kernel or user fault.
-         * This must be done early for proper error handling.
-         */
-        bool is_kernel = arch_int_from_kernel(tf);
+        bool is_write = info->is_write;
+        bool is_present = info->is_present;
+        bool is_execute = info->is_execute;
+        bool is_kernel = !info->is_user;
 
         if (fault_addr < PAGE_SIZE) {
                 pr_error("[MM] NULL pointer access at 0x%lx (is_kernel=%d)\n",

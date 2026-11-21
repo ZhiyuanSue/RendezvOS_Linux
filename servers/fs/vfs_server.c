@@ -11,6 +11,7 @@
 #include <rendezvos/smp/percpu.h>
 #include <rendezvos/task/initcall.h>
 #include <rendezvos/ipc/port.h>
+#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/task/thread.h>
 #include <rendezvos/task/thread_loader.h>
 
@@ -103,7 +104,7 @@ static void vfs_server_init(void)
         pr_info("[VFS] server thread init on CPU %llu\n",
                 (u64)percpu(cpu_number));
 
-        port = create_message_port(VFS_SERVER_PORT_NAME, NULL);
+        port = (Message_Port_t *)create_named_message_port(VFS_SERVER_PORT_NAME, NULL, NULL);
         if (!port) {
                 pr_error("[VFS] create_message_port failed\n");
                 return;
@@ -111,12 +112,14 @@ static void vfs_server_init(void)
 
         vfs_server_service_id = port->service_id;
 
-        err = register_port(global_port_table, port);
+        err = register_named_port(global_port_table, (Named_Message_Port_t *)port);
         if (err != REND_SUCCESS) {
-                delete_message_port_structure(port);
+                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
                 pr_error("[VFS] register_port failed: %d\n", (int)err);
                 return;
         }
+        /* Shared listen: table pin only (NULL owner). */
+        named_message_port_put_owner_ref((Named_Message_Port_t *)port);
 
         pr_info("[VFS] registered '%s' service_id=%u on CPU %llu\n",
                 VFS_SERVER_PORT_NAME,

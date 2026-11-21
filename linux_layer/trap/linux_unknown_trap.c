@@ -34,31 +34,13 @@ static void linux_trap_kernel_fatal(struct trap_frame *tf, const char *summary)
         }
 }
 
-static void linux_illegal_instr_trap_handler(struct trap_frame *tf)
+static void linux_illegal_instr_trap_handler(struct trap_info *info)
 {
-        linux_proc_resource_t *current;
-        bool is_user = false;
-        u64 trap_id = 0;
+        struct trap_frame *tf = info->tf;
+        linux_proc_resource_t *current = linux_current_proc();
+        u64 trap_id = TRAP_ID(tf->trap_info);
 
-#if defined(_AARCH64_)
-        struct aarch64_trap_info info;
-
-        arch_populate_trap_info(tf, &info);
-        is_user = info.is_user;
-        trap_id = TRAP_ID(tf->trap_info);
-#elif defined(_X86_64_)
-        struct x86_64_trap_info info;
-
-        arch_populate_trap_info(tf, &info);
-        is_user = info.is_user;
-        trap_id = TRAP_ID(tf->trap_info);
-#else
-#error "Unsupported architecture"
-#endif
-
-        current = linux_current_proc();
-
-        if (is_user && current) {
+        if (info->is_user && current) {
                 pr_warn("[TRAP] illegal instruction in user mode pid=%d trap_id=%lu - exiting\n",
                         current->pid,
                         (unsigned long)trap_id);
@@ -71,31 +53,13 @@ static void linux_illegal_instr_trap_handler(struct trap_frame *tf)
                 "[TRAP] illegal instruction in kernel mode - requesting poweroff");
 }
 
-static void linux_unknown_class_trap_handler(struct trap_frame *tf)
+static void linux_unknown_class_trap_handler(struct trap_info *info)
 {
-        linux_proc_resource_t *current;
-        bool is_user = false;
-        u64 trap_id = 0;
+        struct trap_frame *tf = info->tf;
+        linux_proc_resource_t *current = linux_current_proc();
+        u64 trap_id = TRAP_ID(tf->trap_info);
 
-#if defined(_AARCH64_)
-        struct aarch64_trap_info info;
-
-        arch_populate_trap_info(tf, &info);
-        is_user = info.is_user;
-        trap_id = TRAP_ID(tf->trap_info);
-#elif defined(_X86_64_)
-        struct x86_64_trap_info info;
-
-        arch_populate_trap_info(tf, &info);
-        is_user = info.is_user;
-        trap_id = TRAP_ID(tf->trap_info);
-#else
-#error "Unsupported architecture"
-#endif
-
-        current = linux_current_proc();
-
-        if (is_user && current) {
+        if (info->is_user && current) {
                 pr_warn("[TRAP] unhandled trap in user mode pid=%d trap_id=%lu - exiting\n",
                         current->pid,
                         (unsigned long)trap_id);

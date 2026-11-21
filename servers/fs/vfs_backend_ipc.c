@@ -1,4 +1,5 @@
 #include "vfs_backend_ipc.h"
+#include <rendezvos/ipc/named_port.h>
 
 #include <common/refcount.h>
 #include <common/string.h>
@@ -300,12 +301,18 @@ error_t vfs_backend_ipc_server_spawn(const char *port_name,
                 return -E_IN_PARAM;
         }
 
-        port = create_message_port(port_name, NULL);
+        port = (Message_Port_t *)create_named_message_port(port_name, NULL, NULL);
         if (!port) {
                 return -E_REND_NO_MEM;
         }
 
-        register_port(global_port_table, port);
+        err = register_named_port(global_port_table, (Named_Message_Port_t *)port);
+        if (err != REND_SUCCESS) {
+                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
+                return err;
+        }
+        /* Shared backend listen: drop create; table pin owns the port. */
+        named_message_port_put_owner_ref((Named_Message_Port_t *)port);
         *service_id_out = port->service_id;
 
         err = gen_thread_from_func(thread_out,
@@ -434,7 +441,7 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
         port = req->port;
         opc = vfs_backend_ipc_opcode(req->op);
         if (opc == 0) {
-                ref_put(&reply->refcount, free_message_port_ref);
+                ref_put(&reply->refcount, free_named_message_port_ref);
                 return -LINUX_EINVAL;
         }
 
@@ -456,7 +463,7 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
 
 out:
         req->result = ret;
-        ref_put(&reply->refcount, free_message_port_ref);
+        ref_put(&reply->refcount, free_named_message_port_ref);
         return ret;
 }
 
@@ -649,6 +656,6 @@ i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
                                                  (u64)caps,
                                                  (u64)reg_flags);
 
-        ref_put(&reply->refcount, free_message_port_ref);
+        ref_put(&reply->refcount, free_named_message_port_ref);
         return ret;
 }

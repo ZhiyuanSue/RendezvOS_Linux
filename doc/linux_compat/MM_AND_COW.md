@@ -12,9 +12,10 @@ Linux **VMA** 解决的是：**按用户 VA 区间** 记录映射属性，并支
 
 ## 2. Radix Tree 需承载的 Linux 侧信息（实现时逐项补）
 
-- **区间**：Radix tree 天然支持按 4K/2M 粒度查询，通过 `vmm_radix_tree_find_first_occupied_interval` 查找连续区间。
+- **区间**：Radix tree 天然支持按 4K/2M 粒度查询，通过 `vmm_radix_tree_find_first_occupied_interval` 查找连续区间。调用方须已持有该搜索跨度上的 **L0 big lock**；flags 优先用 `flags_out` 锁内快照。
 - **保护**：与 `Radix_node_t::flags` / PTE 属性对齐；`mprotect` 时通过 `mm_user_utils_set_range_flags` 批量更新。
 - **匿名 vs 文件**：初期仅匿名；文件 `mmap` 预留后端接口（见 `MM_BACKEND_FRONTEND_API.md`）。
+- **已有 PPN 装入**：`mm_user_utils_install_existing_range`（fork/shm 底座；与 `fill_page_with_exist_range` 不同——后者给已有 LAZY 叶分配**新**帧）。
 - **COW**：`MAP_PRIVATE` + fork 后 **多 vspace 共享只读物理页**；写故障时 **分裂物理页** 并更新 radix/rmap（与现有 `Page` refcount 衔接）。
 
 ## 3. `brk`

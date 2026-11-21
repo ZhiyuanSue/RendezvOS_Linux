@@ -108,10 +108,14 @@ Client **不**编码 cpu：reply 跟进程走，不跟某核的 server 实例绑
 
 ## 5. 生命周期与注册纪律
 
-1. **Create → register → 持有 creator pin（或等价长期 ref）**，直到主动 `unregister_port`。不要「注册完就 `ref_put` 光」却假设表项永在（lookup 的 `hold` 在 ref=0 时会失败，表现为「名字不在」）。
-2. Worker 退出：先 `unregister_port(work_name)`，再释放结构。
-3. Client reply：进程 teardown 时按 `{service}_cli_{pid}` unregister（已有 `ipc_rpc_unregister_port_by_pid` 一类辅助）。
-4. **Lookup 只用拼出来的全名**；禁止靠「猜前缀」或 per-thread 私货绕过全局表约定（诊断用 `port_table_lookup` 对照可以，发送路径仍走正式 API）。
+两类持有方式（与 A3 owner-list / `*_put_owner_ref` 对齐）：
+
+1. **共享服务 listen（clean / VFS / backend…）**：`create(..., NULL)` → `register` → **`named_message_port_put_owner_ref`**。只留表 pin；端口「归表」，不靠某线程的 owned 链，也不另存全局 create 指针。主动拆除走 `unregister_port`（摘表 + 放表 pin）。
+2. **线程归属（client reply、单属主 server 如 powerd）**：`create(..., &thread->owned_named_ports)` → `register` → **保留 create**（仍挂在 owned 链上），直到主动 `put_owner_ref` 或线程 exit 两阶段收尸。`get_or_create` 另给 caller 的 lookup pin，与 create 分开。
+
+不要在「无表 pin」时把 create 放光却假设名字永在（`register` 失败路径必须 `put_owner_ref`）。Worker 退出：先 `unregister_port(work_name)`，再释放结构。Client reply：进程 teardown 时按 `{service}_cli_{pid}` unregister（`ipc_rpc_unregister_port_by_pid`）。
+
+**Lookup 只用拼出来的全名**；禁止靠「猜前缀」或 per-thread 私货绕过全局表约定。
 
 ---
 
@@ -141,6 +145,7 @@ Client **不**编码 cpu：reply 跟进程走，不跟某核的 server 实例绑
 - [ ] SMP 下 worker 名含 **cpu**；多服务时含 **service**。
 - [ ] 头文件里的 `*_PORT_NAME` / `*_PREFIX` 与本文一致，并在协议文档点名。
 - [ ] 注册失败有日志；撞名当作硬错误修，不要静默改名。
+- [ ] 共享 listen：register 成功后 `put_owner_ref`（归表）；线程归属 port：create 时挂 `owner_list`，退出/主动放下才 `put_owner_ref`。
 
 ---
 

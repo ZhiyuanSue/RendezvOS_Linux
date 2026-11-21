@@ -109,7 +109,7 @@ error_t linux_user_task_prepare_new(linux_proc_resource_t *task, Thread_Base *th
                         pr_warn("[linux_exec] wait_port create failed pid=%d\n",
                                 task->pid);
                 } else {
-                        ref_put(&wait_port->refcount, free_message_port_ref);
+                        ref_put(&wait_port->refcount, free_named_message_port_ref);
                 }
         }
 

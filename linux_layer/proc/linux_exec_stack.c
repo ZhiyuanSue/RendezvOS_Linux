@@ -1,6 +1,5 @@
 #include <common/align.h>
 #include <common/mm.h>
-#include <common/rand.h>
 #include <common/string.h>
 #include <common/types.h>
 
@@ -10,8 +9,7 @@
 #include <linux_compat/proc_compat.h>
 #include <modules/elf/elf.h>
 #include <rendezvos/error.h>
-#include <rendezvos/smp/percpu.h>
-#include <rendezvos/task/thread.h>
+#include <rendezvos/system/random.h>
 
 #define LINUX_EXEC_AUXV_MAX_PAIRS 24
 
@@ -103,34 +101,13 @@ bool linux_exec_elf_auxv_from_slice(struct page_slice *slice,
         return linux_exec_elf_auxv_from_kva(base, out);
 }
 
-/* PRNG state for AT_RANDOM; advanced with core common/rand.h (rand64). */
-static u64 linux_exec_rng_state = 1;
-
 static void linux_exec_fill_random16(u8 buf[LINUX_EXEC_RANDOM_BYTES], vaddr mix)
 {
-        u64 s = linux_exec_rng_state;
-        linux_proc_resource_t *task = linux_current_proc();
-        Thread_Base *thr = get_cpu_current_thread();
-        u64 lo, hi;
+        u64 lo = rand64() ^ (u64)mix;
+        u64 hi = rand64();
+        u32 i;
 
-        s ^= (u64)mix;
-        if (task) {
-                s ^= (u64)task->pid << 32;
-        }
-        if (thr) {
-                s ^= (u64)thr->tid;
-        }
-        s ^= (u64)percpu(cpu_number) << 48;
-        if (s == 0) {
-                s = 1;
-        }
-
-        /* Same advance pattern as core tests: next = rand64(next). */
-        lo = rand64(s);
-        hi = rand64(lo);
-        linux_exec_rng_state = hi;
-
-        for (u32 i = 0; i < 8; i++) {
+        for (i = 0; i < 8; i++) {
                 buf[i] = (u8)((lo >> (i * 8)) & 0xFFU);
                 buf[i + 8] = (u8)((hi >> (i * 8)) & 0xFFU);
         }

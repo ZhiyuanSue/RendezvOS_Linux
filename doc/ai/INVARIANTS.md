@@ -45,6 +45,11 @@ If a change breaks or modifies an invariant, update this file in the same commit
   the per-CPU `map_handler` waiter node). **Radix Tree two-tier locking:** L0 big lock
   (512 GiB granularity) + L2 per-band lock (2 MiB granularity) provides better
   multi-core scalability than single vspace-wide locks.
+- **`find_first_occupied_{leaf,interval}`:** caller must already hold L0
+  (`vmm_radix_tree_lock_range_big`) on the search span; prefer `flags_out`
+  over reading `leaf->flags` after return. `mm_user_utils_*` assume that L0
+  lease and only take L2 (`lock_range_small_with_big_locked`) — do not nest a
+  second L0 acquire (entry lock is not re-entrant).
 - **Radix tree owner tracking:** Shared high-half (L0[256..511]) uses `tagged_ptr owner`
   field to track ownership (low-half = vs, high-half = &root_vspace). DELETE operations
   only clear leaves whose owner matches the caller.
@@ -99,6 +104,47 @@ If a change breaks or modifies an invariant, update this file in the same commit
 
 - **No freed nodes in traversable structures:** before freeing an object, it must
   be detached from any list/ring/queue that other code may traverse.
+
+## Port ownership / thread teardown (owner list)
+
+- **Close anchor = last thread ref free, not exit:** `thread_close_owned_ports`
+  drains `owned_ports` / `owned_named_ports` only from the **last ref** path
+  (`free_thread_ref` → `del_thread_structure` → `thread_release_owned_resources`),
+  never at `exit`/`delete_thread` time. Between logical exit and the last ref
+  dropping, an owner thread's ports stay **open** (zombie window). Compat
+  exit protocol must close its own ports synchronously in its exit path —
+  do not rely on core death-drain for Linux close-on-exit semantics.
+- **Owner-list invariant:** a port is still linked ⇔ its create-side owner ref
+  has not been dropped. `close_port` does **not** unlink. Voluntary release =
+  `message_port_put_owner_ref` / `named_message_port_put_owner_ref`
+  (unlink + put); register-and-detach (table pin keeps the port alive, e.g.
+  kernel boot port, `port_hook_gate_self_test`) calls the helper immediately
+  after successful register. Do not drain the owner list twice: never call
+  `thread_close_owned_ports`-equivalent logic before `delete_thread`'s own
+  `ref_put` — a second drain makes `msq_dequeue` spin forever on the zeroed
+  queue head.
+- **Last thread `ref_put` needs a schedulable context:** the death drain
+  `close_port`s each owned port, and `close_port` spins with `schedule()`
+  while `port_ops_count != 0`. Putting the last thread ref from atomic /
+  IRQ-shut context can hang; put it from a schedulable context.
+
+## Trap / user memory access (compat on core)
+
+- **PAGE_FAULT before user run:** A personality that runs real user threads
+  must `arch_register_fixed_trap(TRAP_CLASS_PAGE_FAULT, …)` with a non-NULL
+  handler **before** those threads are runnable. Core does not supply Linux
+  `do_page_fault`. Missing irq slot → panic; wrapper installed but class
+  handler NULL → silent no-op (see `core/docs/.../23-Trap抽象与分类.md` §3.1).
+- **No bare user VA in kernel:** Do not dereference user virtual addresses
+  from kernel/compat kernel paths. Use `map_handler_user_kernel_copy` (pin +
+  phys window) or equivalent `have_mapped`+window. Without SMAP this is
+  discipline, not hardware enforcement (`07` §7.3).
+- **`trap_info` lifetime:** the `struct trap_info *` a fixed-trap handler
+  receives is **stack-local to the arch wrapper** — valid only during the
+  synchronous handler call. Do not stash the pointer (or `info->tf`) beyond
+  the call. Blocking inside the handler is fine (the exception frame
+  persists); the pointer is not. Read needed fields into locals before any
+  long-lived park.
 
 ## Linux compatibility (syscall ABI)
 

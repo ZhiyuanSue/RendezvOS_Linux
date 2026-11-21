@@ -171,18 +171,65 @@ static Page* linux_mm_page_from_leaf_rmap(Radix_node_t* leaf)
         return NULL;
 }
 
-error_t linux_mm_reinstall_user_pte(VSpace* vs, vaddr page_va)
+/*
+ * Reinstall one user PTE from radix leaf. Caller already holds L0 big lock
+ * covering [linux_mm_l0_lock_lo(page_va), page_end). Not re-entrant with a
+ * second L0 acquire (radix_entry_lock is not nested).
+ */
+static error_t linux_mm_reinstall_user_pte_l0_held(VSpace* vs, vaddr page_va)
 {
         struct map_handler* handler = &percpu(Map_Handler);
         vaddr page_end;
-        vaddr l0_lo;
         vaddr leaf_va = 0;
         Radix_node_t* leaf = NULL;
         Page* page = NULL;
         ppn_t ppn;
         ENTRY_FLAGS_t pt_flags = 0;
+        ENTRY_FLAGS_t leaf_flags = 0;
         ENTRY_FLAGS_t pte_flags;
-        error_t err = -E_REND_NOFOUND;
+
+        page_va = ROUND_DOWN(page_va, PAGE_SIZE);
+        if (!vmm_radix_tree_calculate_end_check(page_va, 1, &page_end)) {
+                return -E_IN_PARAM;
+        }
+
+        /* direction 1 = ascending (same as core RADIX_TREE_DIRECTION_INC). */
+        leaf = vmm_radix_tree_find_first_occupied_leaf(
+                vs, page_va, page_end, 1, &leaf_va, &leaf_flags);
+        if (!leaf || leaf_va != page_va
+            || !(leaf_flags & (ENTRY_FLAGS_t)PAGE_ENTRY_VALID)) {
+                return -E_REND_NOFOUND;
+        }
+        if (list_node_is_detached(&leaf->rmap_list)) {
+                return -E_REND_NOFOUND;
+        }
+
+        /*
+         * Prefer PTE PPN (sync-after-clone: PTE already present). Do not use
+         * list_entry(leaf->rmap_list.next, Page, ...) — after COW that next
+         * is often another leaf; bogus ppn then fails map as
+         * old=0x7db5000 new=0x7db5000000 (PADDR applied to a paddr).
+         */
+        ppn = have_mapped(vs, VPN(page_va), &pt_flags, NULL, false, handler);
+        if (invalid_ppn(ppn) || !(pt_flags & PAGE_ENTRY_VALID)) {
+                page = linux_mm_page_from_leaf_rmap(leaf);
+                if (!page)
+                        return -E_REND_NOFOUND;
+                ppn = (ppn_t)PPN(phy_Page_first_addr(page));
+                if (invalid_ppn(ppn))
+                        return -E_REND_NOFOUND;
+        }
+
+        pte_flags = linux_mm_leaf_pte_flags(leaf_flags);
+        /* Same PPN, flags-only update (no PAGE_ENTRY_REMAP). */
+        return map(vs, ppn, VPN(page_va), 3, pte_flags, handler);
+}
+
+error_t linux_mm_reinstall_user_pte(VSpace* vs, vaddr page_va)
+{
+        vaddr page_end;
+        vaddr l0_lo;
+        error_t err;
 
         if (!linux_mm_user_vspace_ok(vs)) {
                 return -E_IN_PARAM;
@@ -199,38 +246,7 @@ error_t linux_mm_reinstall_user_pte(VSpace* vs, vaddr page_va)
                 return -E_RENDEZVOS;
         }
 
-        /* direction 1 = ascending (same as core RADIX_TREE_DIRECTION_INC). */
-        leaf = vmm_radix_tree_find_first_occupied_leaf(
-                vs, page_va, page_end, 1, &leaf_va);
-        if (!leaf || leaf_va != page_va
-            || !(leaf->flags & (ENTRY_FLAGS_t)PAGE_ENTRY_VALID)) {
-                goto out_unlock;
-        }
-        if (list_node_is_detached(&leaf->rmap_list)) {
-                goto out_unlock;
-        }
-
-        /*
-         * Prefer PTE PPN (sync-after-clone: PTE already present). Do not use
-         * list_entry(leaf->rmap_list.next, Page, ...) — after COW that next
-         * is often another leaf; bogus ppn then fails map as
-         * old=0x7db5000 new=0x7db5000000 (PADDR applied to a paddr).
-         */
-        ppn = have_mapped(vs, VPN(page_va), &pt_flags, NULL, false, handler);
-        if (invalid_ppn(ppn) || !(pt_flags & PAGE_ENTRY_VALID)) {
-                page = linux_mm_page_from_leaf_rmap(leaf);
-                if (!page)
-                        goto out_unlock;
-                ppn = (ppn_t)PPN(phy_Page_first_addr(page));
-                if (invalid_ppn(ppn))
-                        goto out_unlock;
-        }
-
-        pte_flags = linux_mm_leaf_pte_flags(leaf->flags);
-        /* Same PPN, flags-only update (no PAGE_ENTRY_REMAP). */
-        err = map(vs, ppn, VPN(page_va), 3, pte_flags, handler);
-
-out_unlock:
+        err = linux_mm_reinstall_user_pte_l0_held(vs, page_va);
         (void)vmm_radix_tree_unlock_range_big(vs, l0_lo, page_end);
         return err;
 }
@@ -606,35 +622,65 @@ error_t linux_mm_sync_cow_ptes(VSpace* vs)
         if (!linux_mm_user_vspace_ok(vs))
                 return -E_IN_PARAM;
 
+        /*
+         * find_first_occupied_interval requires L0 held on the search span.
+         * Walk one 512 GiB L0 shard at a time; reinstall under that same L0
+         * lease (do not call the public reinstall wrapper — nested L0 would
+         * deadlock on non-reentrant radix_entry_lock).
+         */
         iter = PAGE_SIZE;
         while (iter < end) {
-                vaddr range_start = 0;
-                vaddr range_end = 0;
-                ENTRY_FLAGS_t range_flags = 0;
-                vaddr va;
+                vaddr band_lo = linux_mm_l0_lock_lo(iter);
+                vaddr band_hi = band_lo + (vaddr)HUGE_PAGE_SIZE;
+                vaddr scan;
 
-                if (!vmm_radix_tree_find_first_occupied_interval(vs,
-                                                                 iter,
-                                                                 end,
-                                                                 &range_start,
-                                                                 &range_end,
-                                                                 &range_flags)) {
-                        break;
+                if (band_hi <= band_lo || band_hi > end)
+                        band_hi = end;
+
+                if (vmm_radix_tree_lock_range_big(vs, band_lo, band_hi)
+                    != REND_SUCCESS) {
+                        return -E_RENDEZVOS;
                 }
-                if (range_end <= range_start || range_start < iter)
-                        break;
 
-                if ((range_flags & PAGE_ENTRY_VALID)
-                    && (range_flags & PAGE_ENTRY_COW)) {
-                        for (va = range_start; va < range_end;
-                             va += PAGE_SIZE) {
-                                error_t e = linux_mm_reinstall_user_pte(vs, va);
-                                if (e != REND_SUCCESS && e != -E_REND_NOFOUND) {
-                                        return e;
+                scan = iter;
+                while (scan < band_hi) {
+                        vaddr range_start = 0;
+                        vaddr range_end = 0;
+                        ENTRY_FLAGS_t range_flags = 0;
+                        vaddr va;
+
+                        if (!vmm_radix_tree_find_first_occupied_interval(
+                                    vs,
+                                    scan,
+                                    band_hi,
+                                    &range_start,
+                                    &range_end,
+                                    &range_flags)) {
+                                break;
+                        }
+                        if (range_end <= range_start || range_start < scan)
+                                break;
+
+                        if ((range_flags & PAGE_ENTRY_VALID)
+                            && (range_flags & PAGE_ENTRY_COW)) {
+                                for (va = range_start; va < range_end;
+                                     va += PAGE_SIZE) {
+                                        error_t e =
+                                                linux_mm_reinstall_user_pte_l0_held(
+                                                        vs, va);
+                                        if (e != REND_SUCCESS
+                                            && e != -E_REND_NOFOUND) {
+                                                (void)vmm_radix_tree_unlock_range_big(
+                                                        vs, band_lo, band_hi);
+                                                return e;
+                                        }
                                 }
                         }
+                        scan = range_end;
                 }
-                iter = range_end;
+
+                (void)vmm_radix_tree_unlock_range_big(vs, band_lo, band_hi);
+                iter = band_hi;
         }
         return REND_SUCCESS;
 }

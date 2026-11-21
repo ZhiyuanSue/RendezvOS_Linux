@@ -166,12 +166,12 @@ void linux_proc_wait_wake_for_signal(Thread_Base *thread, linux_proc_resource_t 
         if (!wait_port)
                 return;
         if ((Message_Port_t *)thread->port_ptr != wait_port) {
-                ref_put(&wait_port->refcount, free_message_port_ref);
+                ref_put(&wait_port->refcount, free_named_message_port_ref);
                 return;
         }
 
         (void)linux_proc_wait_post_interrupt(wait_port);
-        ref_put(&wait_port->refcount, free_message_port_ref);
+        ref_put(&wait_port->refcount, free_named_message_port_ref);
 }
 
 bool linux_proc_wait_poke(pid_t parent_pid)
@@ -187,7 +187,7 @@ bool linux_proc_wait_poke(pid_t parent_pid)
                 return false;
 
         ok = linux_proc_wait_post_interrupt(wait_port);
-        ref_put(&wait_port->refcount, free_message_port_ref);
+        ref_put(&wait_port->refcount, free_named_message_port_ref);
         return ok;
 }
 
@@ -214,19 +214,19 @@ linux_proc_try_result_t linux_proc_try_post_exit_notify(pid_t parent_pid,
                          child,
                          exit_code);
         if (!md) {
-                ref_put(&wait_port->refcount, free_message_port_ref);
+                ref_put(&wait_port->refcount, free_named_message_port_ref);
                 return LINUX_PROC_TRY_AGAIN;
         }
 
         msg = create_message_with_msg(md);
         ref_put(&md->refcount, free_msgdata_ref_default);
         if (!msg) {
-                ref_put(&wait_port->refcount, free_message_port_ref);
+                ref_put(&wait_port->refcount, free_named_message_port_ref);
                 return LINUX_PROC_TRY_AGAIN;
         }
 
         err = ipc_system_try_deliver(wait_port, msg, false);
-        ref_put(&wait_port->refcount, free_message_port_ref);
+        ref_put(&wait_port->refcount, free_named_message_port_ref);
 
         if (err == REND_SUCCESS || err == -E_REND_PORT_CLOSED)
                 return LINUX_PROC_TRY_DELIVERED;

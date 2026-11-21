@@ -50,7 +50,7 @@ i64 vfs_ipc_request_response(u16 opcode, const char* fmt, ...)
 
         vfs_port = thread_lookup_port(VFS_SERVER_PORT_NAME);
         if (!vfs_port) {
-                ref_put(&client_port->refcount, free_message_port_ref);
+                ref_put(&client_port->refcount, free_named_message_port_ref);
                 pr_error("[VFS] %s not registered\n", VFS_SERVER_PORT_NAME);
                 return -LINUX_ENOSYS;
         }
@@ -73,7 +73,7 @@ i64 vfs_ipc_request_response(u16 opcode, const char* fmt, ...)
                                               ap);
         va_end(ap);
 
-        ref_put(&vfs_port->refcount, free_message_port_ref);
-        ref_put(&client_port->refcount, free_message_port_ref);
+        ref_put(&vfs_port->refcount, free_named_message_port_ref);
+        ref_put(&client_port->refcount, free_named_message_port_ref);
         return ret;
 }

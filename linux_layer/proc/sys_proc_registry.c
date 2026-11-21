@@ -1,4 +1,5 @@
 #include <linux_compat/proc_registry.h>
+#include <rendezvos/ipc/named_port.h>
 #include <linux_compat/errno.h>
 #include <linux_compat/initcall.h>
 #include <rendezvos/registry/name_index.h>
@@ -129,12 +130,20 @@ Message_Port_t* proc_get_or_create_wait_port(pid_t pid)
                 return port;
         }
 
-        port = create_message_port(port_name, NULL);
+        port = (Message_Port_t *)create_named_message_port(
+                port_name, NULL, &get_cpu_current_thread()->owned_named_ports);
         if (!port) {
                 return NULL;
         }
-        if (register_port(global_port_table, port) != REND_SUCCESS) {
-                delete_message_port_structure(port);
+        if (register_named_port(global_port_table, (Named_Message_Port_t *)port)
+            != REND_SUCCESS) {
+                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
+                return NULL;
+        }
+        /* Caller pin ≠ create; create stays on owned list until exit/drop. */
+        if (!ref_get_not_zero(&port->refcount)) {
+                named_message_port_put_owner_ref((Named_Message_Port_t *)port);
+                (void)unregister_named_port(global_port_table, port_name);
                 return NULL;
         }
         return port;
@@ -151,7 +160,7 @@ void proc_unregister_wait_port(pid_t pid)
             == 0) {
                 return;
         }
-        (void)unregister_port(global_port_table, port_name);
+        (void)unregister_named_port(global_port_table, port_name);
 }
 
 void proc_registry_init(void)
