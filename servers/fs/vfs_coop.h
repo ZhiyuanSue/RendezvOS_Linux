@@ -4,11 +4,7 @@
 #include <linux_compat/ipc/rpc.h>
 #include <rendezvos/ipc/kmsg.h>
 
-/*
- * VFS listen coop: per-job cookie (cred + I/O scratch); nested park for
- * READ/WRITE and all path ops including READLINK/MOUNT/GETDENTS. Local
- * one-shots (close/lseek/fstat/umount/backend_register) finish inline.
- */
+/* VFS data-plane handlers (ipc_rpc_cd_data_loop). Control only forwards. */
 
 void vfs_coop_queue_prepare(ipc_rpc_coop_queue_t *q);
 

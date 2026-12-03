@@ -55,8 +55,8 @@ linux_layer/
 │   └── linux_exec_stack.c     # argc/argv/auxv builder
 
 servers/
-├── fs/                        # VFS listen + cpio/ramfs backends
-└── clean_server.c             # THREAD_REAP / EXIT_NOTIFY worker
+├── fs/                        # VFS control+data (cd) + leaf backends (coop)
+└── clean_server.c             # one-way coop: THREAD_REAP / EXIT_NOTIFY
 
 rootfs/                        # initramfs 源树（见 ROOTFS.md）
 script/rootfs/                 # build_cpio / build_busybox / boot_smoke.sh
@@ -74,7 +74,7 @@ script/config/pack_user_rootfs.py  # 生成 tests/run_all.sh + manifest
 | `mm/` | Linux MM syscall、radix、page_slice 灌入 |
 | `fs/` | VFS IPC 客户端、fd 表、fcntl、exec 读文件 |
 | `misc/` | 杂项 syscall（poll/ppoll） |
-| `ipc/` | RPC 框架（commit 后不弃 recv；reply 重试） |
+| `ipc/` | RPC 框架：client call、coop engine、cd control/data、one-way loop |
 | `loader/` | ELF 线程启动后的 compat 初始化 |
 | `signal/` / `time/` | 投递、mask、时间 syscall（arch 子目录） |
 | `servers/fs/` | VFS 服务与 middle-layer CPIO 读 |

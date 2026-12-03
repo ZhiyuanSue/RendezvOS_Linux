@@ -49,7 +49,7 @@
 |----|-----|
 | 最大条目 | 128 |
 | 单文件最大 | 256 KiB |
-| vfs_server | 单线程 RPC |
+| vfs_server | control+data RPC（data 串行） |
 
 ---
 

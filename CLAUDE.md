@@ -37,12 +37,12 @@
 **Core（实施 compat 前；勿在 core/docs 写 compat 内容）**：
 - `core/docs/README.md` - core 文档总入口（full / compat / evolution 三块；代码 v0.1 已冻结，文档重写中）
 - `core/docs/v0.1/full/` - 与代码对应的全量说明（按主题分目录：00-总览 ~ 11-测试，需要细节时读）
-- `core/docs/v0.1/evolution/TODO.md` - core 能力边界与待办（E1–E13：上下文不保存 FPU、无运行时 CPU 迁移等）
+- `core/docs/v0.1/evolution/TODO.md` - core 远期项（v0.1.0 内 E13 FPU、E14 rand 等**已关闭**；仍开的如 E3 运行期迁移、E9 console-server）
 
 **Linux兼容层设计**：
 - `doc/linux_compat/SYSCALLS.md` - **实现顺序和详细清单**（易变，持续更新）
 - `doc/linux_compat/ARCHITECTURE.md` - 分层原则、IPC vs 直接调core的决策
-- `doc/linux_compat/MM_AND_COW.md` - 内存管理设计（nexus作为真源）
+- `doc/linux_compat/MM_AND_COW.md` - 内存管理设计（radix 页表为虚存真源）
 - `doc/linux_compat/DATA_MODEL.md` - 进程/线程数据模型
 - `doc/linux_compat/protocols/` - **servers / linux_layer / core IPC 通信协议合集**（port 命名、RPC、exit/clean、VFS）
 
@@ -94,13 +94,13 @@
 
 ### Core 能力复用（实施 linux_layer/servers 前）
 - 查 `core/docs/v0.1/full/` 对应主题目录与 `core/include/` 头文件；**已有 core 能力必须复用**。
-- **core 已知缺口（勿假设有）**：无 mutex/semaphore/waitqueue（仅 MCS/cas_lock），跨 CPU 等待需上层自建——优先统一机制，勿各模块手写 spin 循环；上下文切换不保存 FPU/向量寄存器（evolution/TODO.md E13）。
+- **core 已知缺口（勿假设有）**：无 mutex/semaphore/waitqueue（仅 MCS/cas_lock），跨 CPU 等待需上层自建——优先统一机制，勿各模块手写 spin 循环。**v0.1.0 已有**：user 上下文 FPU/向量（E13）、`rand64`/`getrandom` 路径（E14）——勿按更旧笔记假设缺失；仍无的能力见 evolution TODO（如运行期 CPU 迁移 E3）。
 - 缺口记在 `doc/linux_compat/` 或 `doc/ai/`；**勿在 compat 目录重复 core 使用说明**。
 - Linux 语义见 `doc/linux_compat/README.md`。
 
 ### 内存管理
-- **nexus 已从 core 移除**：core 只提供机制（radix 页表 `vmm_radix_tree`、`map_handler`、`clone_vspace` COW_PREP、LAZY 按需零页、shootdown）；fork/COW、清映射等**策略归 linux_layer**
-- **当前虚存真源**：radix 页表为真源，兼容层不建独立 VMA 子系统（见 `doc/linux_compat/MM_AND_COW.md`）
+- **虚存机制在 core，策略在兼容层**：core 提供 radix 页表 `vmm_radix_tree`、`map_handler`、`clone_vspace` COW_PREP、LAZY 按需零页、shootdown；fork/COW、清映射等**策略归 linux_layer**
+- **虚存真源**：radix 页表；兼容层不建独立 VMA 子系统（见 `doc/linux_compat/MM_AND_COW.md`）
 - **COW**：fork后共享只读物理页，写故障时分裂
 - **地址空间角色**：区分KERNEL_HEAP_REF vs 用户VS_Common
 
@@ -199,55 +199,34 @@ i64 result = vfs_ipc_request_response(KMSG_OP_VFS_GETCWD,
 
 ### 🖥️ 服务端使用模板
 
-**Request-Reply（coop）**（如 VFS）：
+形态权威：[`doc/linux_compat/protocols/IPC_RPC_FRAMEWORK.md`](doc/linux_compat/protocols/IPC_RPC_FRAMEWORK.md)。**禁止** per-msg worker pool。
+
+**Request–reply · 控制+数据**（如 VFS；control 衍生 data，转发用 `ipc_system_deliver_to`）：
 ```c
 static ipc_rpc_coop_queue_t g_q;
+static Thread_Base *g_data;
 
-static ipc_rpc_coop_disp_t on_req(ipc_rpc_coop_job_t *job, u16 opcode,
-                                  const kmsg_t *km, i64 *result_out)
+static void data_entry(void)
 {
-        error_t e = ipc_rpc_coop_nested_call(job, BACKEND_PORT, BE_OP, "s",
-                                             path);
-        if (e == REND_SUCCESS || e == -E_REND_AGAIN)
-                return IPC_RPC_COOP_PARKED;
-        *result_out = -LINUX_ENOSYS;
-        return IPC_RPC_COOP_HANDLED;
+        ipc_rpc_cd_data_loop(sid, RESP_OP, "q", on_req, &g_q, NULL, NULL, &g_data);
 }
 
-static void my_server_thread(void)
+static void control_entry(void)
 {
-        ipc_rpc_coop_queue_init(&g_q);
-        ipc_rpc_coop_server_loop(MY_SERVER_PORT_NAME,
-                                 my_service_id,
-                                 MY_RESP_OPCODE,
-                                 "q",
-                                 on_req,
-                                 &g_q,
-                                 NULL,
-                                 NULL);
-}
-
-static void my_server_init(void)
-{
-        Message_Port_t* port = create_message_port(MY_SERVER_PORT_NAME);
-        my_service_id = port->service_id;
-        register_port(global_port_table, port);
-        gen_thread_from_func(&server_thread_ptr,
-                             (kthread_func)my_server_thread,
-                             "my_server_thread",
+        gen_thread_from_func(&g_data, (kthread_func)data_entry, "svc_data",
                              percpu(core_tm), NULL);
+        ipc_rpc_cd_control_loop(LISTEN_NAME, &g_data);
 }
-DEFINE_INIT(my_server_init);
 ```
 
-**One-Way服务器**（如clean_server）：
+**Request–reply · leaf 单线程**（如 cpio/ramfs/blkdev）：
 ```c
-void clean_server_thread(void)
-{
-        // 合作式 listen（勿再引入 per-msg worker 池）
-        /* Shared clean_listen; one thread per CPU all recv this port. */
-        ipc_server_coop_loop(CLEAN_SERVER_PORT_NAME, on_message, poll, NULL);
-}
+ipc_rpc_coop_server_loop(BACKEND_LISTEN, sid, 0, "q", on_req, &g_q, NULL, NULL);
+```
+
+**One-way**（如 clean_server；每 CPU 一线程共收 `clean_listen`）：
+```c
+ipc_server_coop_loop(CLEAN_SERVER_PORT_NAME, on_message, poll, NULL);
 ```
 
 ### ⚠️ 关键注意事项

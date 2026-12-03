@@ -2,7 +2,17 @@
 
 在 **方案 A（混合内核）** 下，以 [`linux_layer/`](../../linux_layer/) 实现 Linux syscall 语义；**不侵入 [`core/`](../../core/)**。
 
-**如何使用 core（API/调用顺序）：** 仅 [`core/docs/USING_CORE.md`](../../core/docs/USING_CORE.md)（本目录不再维护 core 使用说明）。
+**如何使用 core（API/调用顺序）：** 仅 [`core/docs/v0.1/full/`](../../core/docs/v0.1/full/README.md)（及历史入口 `USING_CORE.md` 若仍存在）；本目录不维护 core 使用说明。
+
+**core 版本钉扎：** 本仓库以 git submodule `core/` 依赖 RendezvOS；**兼容层开发以 tag `v0.1.0` 为准**（机制冻结点）。日常：
+
+```bash
+git submodule update --init core
+cd core && git checkout v0.1.0   # 注解 tag → commit c692cdb…
+cd .. && # 构建：make ARCH=… config && make user && make build
+```
+
+父仓库应记录对应的 submodule gitlink（`git add core` 后提交），使他人 `submodule update` 即落到同一 commit。IPC 等调用只使用 `core/include/rendezvos/ipc/*.h` 与 `v0.1/full/04-IPC/` 文档中的原语语义，禁止自造收发步骤。
 
 **仓库文档总入口：** [`doc/README.md`](../README.md)
 
@@ -39,11 +49,11 @@
 | [`VFS_ARCHITECTURE.md`](VFS_ARCHITECTURE.md) | **VFS 三层、Linux 对齐、演进与验证门** |
 | [`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md) | **Phase 4 live：已写什么 / RPC 表 / 缺口** |
 | [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md) | **VFS 演进待办（树 / page cache / mount / 权限）** |
-| [`DIRECTORY_PHASE.md`](DIRECTORY_PHASE.md) | **下一目标：chdir / openat / getdents（无新 inode 层）** |
+| [`DIRECTORY_PHASE.md`](DIRECTORY_PHASE.md) | chdir/openat/getdents 历史方案（**已落地**；live → VFS status / EVOLUTION） |
 | [`FILE_LOADING.md`](FILE_LOADING.md) | page_slice 统一文件加载（CPIO / IPC / embedded） |
 | [`INITRAMFS_PLAN.md`](INITRAMFS_PLAN.md) | cpio initramfs 方案 |
 | [`BOOT_PATH_EVOLUTION.md`](BOOT_PATH_EVOLUTION.md) | **启动路径演进叙事**（incbin 测例 → cpio → busybox → `run_all` → 正规 PID1） |
-| [`NEXT_PLAN.md`](NEXT_PLAN.md) | **busybox 收尾后的下一步**（主线 + UART server 额外项 + core TODO 索引） |
+| [`NEXT_PLAN.md`](NEXT_PLAN.md) | **下一步（对 core v0.1.0 + 代码）**：M3/Phase 5 主线；Phase 3 债按需；UART 额外项 |
 | [`archive/BUSYBOX_BOOT_DEFERRALS.md`](archive/BUSYBOX_BOOT_DEFERRALS.md) | ~~busybox 妥协 live 清单~~ → **已归档**（2026-08-09） |
 | [`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md) | **VFS page_slice 可增长表（S0–S3 已落地）** |
 | [`ROOTFS.md`](ROOTFS.md) | **rootfs/ 目录、Git 策略、fixtures vs generated** |

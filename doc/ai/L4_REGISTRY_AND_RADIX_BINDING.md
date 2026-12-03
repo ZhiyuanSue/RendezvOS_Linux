@@ -116,5 +116,5 @@ error_t vmm_radix_insert_range(struct map_handler *handler,
 ## 4. 一页纸：你要落地的顺序
 
 1. 在 **`vmm.h` / 新 `vmm_registry.h`** 声明 **`vspace_registry_lookup/register/unregister`**（上 §1）。  
-2. **`thread_loader` / `del_vspace`** 从 nexus 改调上述三函数 + 现有 `new_vs_root`。  
+2. **`thread_loader` / `del_vspace`** 改调上述三函数 + 现有 `new_vs_root`。  
 3. （可选第二阶段）引入 **`RadixMapCtx`**，改 `vmm_radix_tree_*` 签名；`radix_ctx_from_vs` 过渡。

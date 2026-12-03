@@ -666,3 +666,14 @@ When a new bug pattern appears during review/debug:
     update soft state (migrate). No per-entry refcount; free keeps `irq_handler`.
     Space keeps transfer-ref + `ops_begin`. `nr_used` inc/dec with USED.
   - Checklist: §3 (recyclable slot) + §2 (per-CPU ownership).
+
+- 2026-12-03: **Forward known-peer with `ipc_system_deliver_to`, not enqueue:**
+  - Symptom: VFS control→data forward via `enqueue_msg_for_send` after
+    `dequeue_recv_msg` wedged boot before `exec /init`.
+  - Cause / core rule: MSQ 假出队（`18-支持IPC的无锁MSQ队列实现.md` §1.5）禁止
+    把仍可能当 dummy 的 `Message_t` 节点换到另一条 MSQ；`20` §7.3 对「已知
+    receiver、无 port 会合」规定用 `ipc_system_deliver_to`（`send_pending` +
+    `ipc_transfer_message`，对端 new `Message_t` 共享 `Msg_Data_t`）。
+  - Fix: cd control forward only calls `ipc_system_deliver_to(..., false)`.
+    Do not invent a third move-node path.
+  - Checklist: §0e + core `ipc.h` system-deliver notes + IPC_RPC_FRAMEWORK.

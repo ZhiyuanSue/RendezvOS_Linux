@@ -8,15 +8,15 @@
 
 /**
  * @file linux_mm_radix.h
- * @brief Linux compat wrappers over radix + mm_user_utils (replaces nexus for
- *        user VA map/unmap/query/mprotect/COW).
+ * @brief Linux compat wrappers over radix + mm_user_utils for user VA
+ *        map/unmap/query/mprotect/COW.
  */
 
 /**
  * @brief Per-process user address space (own page tables + radix metadata).
  *
- * Replaces the old nexus-era @c vs_common_is_table_vspace (kernel per-CPU heap
- * @c vs_common is no longer exposed to linux_layer).
+ * True for a registered user table @c VSpace (not the kernel per-CPU heap
+ * mapping path; heap @c vs is not exposed to linux_layer).
  */
 static inline bool linux_vspace_is_user_table(const VSpace* vs)
 {

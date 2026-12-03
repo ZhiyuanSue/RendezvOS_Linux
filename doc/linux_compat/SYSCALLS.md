@@ -15,10 +15,10 @@
 | **Phase 2B** | ✅ **完成** | **信号排队机制** | rt_sigaction, rt_sigprocmask, kill |
 | **Phase 2C** | ✅ **完成** | **信号投递机制** | rt_sigreturn, sigaltstack, 信号处理器调用 |
 | **Phase 2D** | ✅ **完成** | **缺页信号处理** | SIGSEGV信号投递, 用户空间错误处理 |
-| **Phase 3** | 🔧 进行中 | 程序执行 | execve（3a 内嵌 ELF 部分完成） |
+| **Phase 3** | ⚠️ 够用有债 | 程序执行 | execve（VFS ELF + argv/auxv；envp/de_thread/shebang 仍缺） |
 | **Phase 3.5** | ✅ **完成** | 时间 | gettimeofday, nanosleep, times(stub), clock_gettime, uname |
-| **Phase 4** | 📋 **下一步** | 文件系统 | open, close, read, pipe, mount, … |
-| **Phase 5** | 📋 待做 | 高级功能 | socket, rlimit, 完整 IPC |
+| **Phase 4** | ✅ **busybox 基线** | 文件系统 | open/read/…、pipe、mount、目录类、VFS cd+leaf RPC |
+| **Phase 5** | 📋 **当前主线** | M3 能力 | 测例驱动：futex / socket 等（pipe、prlimit **已接线**） |
 
 ## 目标和策略
 
@@ -158,26 +158,26 @@ After Phase 2 proc/signal/wait work, record **paired** runs here:
 
 ---
 
-## 🔧 Phase 3：程序执行（进行中）
+## ⚠️ Phase 3：程序执行（够用 / 有债）
 
 **状态文档**: [`EXECVE_IMPLEMENTATION_STATUS.md`](EXECVE_IMPLEMENTATION_STATUS.md)  
 **设计**: [`SYSCALL_USER_RETURN_AND_EXECVE.md`](SYSCALL_USER_RETURN_AND_EXECVE.md)
 
-| 子阶段 | 内容 | 状态 |
-|--------|------|------|
-| 3a | 单线程、内嵌 ELF、argv | ✅ 部分（5 个镜像名） |
-| 3b | de_thread、TLB、多线程 exec | ❌ |
-| 3c | envp、auxv、完整 post-exec 重置 | ❌ |
-| 3d | FS 读 ELF、shebang、PT_INTERP | ❌（依赖 Phase 4） |
+| 子阶段 | 内容 | 状态（对代码） |
+|--------|------|----------------|
+| 3a | 单线程 argv；内嵌 ELF | argv ✅；内嵌 program_map **已删**（仅 cpio） |
+| 3b | de_thread、多线程 exec | ❌（无 `run_all` 阻塞则勿插队） |
+| 3c | envp、auxv、post-exec | auxv ✅；envp ❌；reset ⚠️（caught→DFL + fs/brk） |
+| 3d | FS 读 ELF；shebang / PT_INTERP | FS ELF ✅；shebang/`PT_INTERP` ❌（M3） |
 
-**Syscall**: `execve`
+**Syscall**: `execve` — busybox PID1 / `run_all` 已依赖此路径。
 
 ---
 
-## 📋 Phase 3.5：时间（已完成）
+## ✅ Phase 3.5：时间（已完成）
 
 **计划**: [`TIME_SUBSYSTEM_PLAN.md`](TIME_SUBSYSTEM_PLAN.md)  
-**完成**: 2026-06（compat-only，无 core 变更）
+**完成**: 2026-06（compat-only）
 
 | Syscall | 测例 # | 状态 |
 |---------|--------|------|
@@ -187,29 +187,29 @@ After Phase 2 proc/signal/wait work, record **paired** runs here:
 | `clock_gettime` | — | ✅ |
 | `uname` | 19 | ✅ |
 
-**未做 / 暂缓**: `settimeofday`（可选）；`times` 真实 utime/stime；vDSO（无 FS/动态链接前不做）。
+**未做 / 暂缓**: `settimeofday`；`times` 真实 utime/stime；vDSO。
 
 ---
 
-## 📋 Phase 4：文件系统（当前下一步）
+## ✅ Phase 4：文件系统（busybox 基线已达成）
 
-**设计**: [`VFS_SERVER_IPC.md`](protocols/VFS_SERVER_IPC.md) · **initramfs 方案**: [`INITRAMFS_PLAN.md`](INITRAMFS_PLAN.md)
+**设计**: [`protocols/VFS_SERVER_IPC.md`](protocols/VFS_SERVER_IPC.md) · **演进**: [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md)  
+**状态**: [`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md)
 
-| Syscall 组 | 示例 | 测例 stdout FAIL |
-|------------|------|------------------|
-| fd / IO | open, openat, read, close, dup, dup2, **fcntl**, **poll/ppoll** | #10–#11, #23, #25–#26, #37, #50–#51 |
-| path | mkdir, chdir, unlink, mount | #15, #28, #45, #48 |
-| stat | fstat, getdents | #14, #25 |
-| 文件 mmap | MAP_PRIVATE file | #13, #40（依赖 open） |
+已接线且 gate 依赖：open/openat、read/write/close、fstat、getcwd/chdir、getdents64、mkdir/unlink、rename/link、dup*、pipe/pipe2、fcntl、poll/ppoll、mount/umount2、VFS **cd + leaf** RPC。
 
-**里程碑**: initramfs 可读 → execve 3d → 消除 ~14 个 FS stdout FAIL。
+剩余为演进（`/dev`、后端切换、statx…），**不是**「Phase 4 还没开始」。
 
 ---
 
-## 📋 Phase 5：高级功能
+## 📋 Phase 5：M3 / 高级功能（当前主线）
 
-- socket、shm、msgq、futex 完整语义
-- rlimit、uid/gid
-- 更多 arch（riscv64 timer 等）
+**以测例卡住点选刀**（见 [`NEXT_PLAN.md`](NEXT_PLAN.md)）：
 
-详细 syscall 清单与当前缺口见 [`PROGRESS.md`](PROGRESS.md)。
+| 勿再标「待做代表」 | 真实空白（抽样） |
+|--------------------|------------------|
+| `pipe`/`pipe2`、多数 FS | **`socket`/`socketpair`**（仅 NR） |
+| `prlimit64`（stub 语义） | **futex** 完整 wait/wake |
+| uid/gid get/set 接线 | shm/msgq；动态链接 / `PT_INTERP` |
+
+更多 arch（riscv64 等）、UART server → 额外项。缺口汇总：[`PROGRESS.md`](PROGRESS.md)。

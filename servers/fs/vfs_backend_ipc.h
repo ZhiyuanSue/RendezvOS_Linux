@@ -12,10 +12,12 @@
 #include "vfs_backend.h"
 
 /*
- * Reply ports follow PORT_NAMING: vfs_cli_k_<tag>
- *   vfs_cli_k_t<tid>       — per-thread backend RPC reply (listen + kern load)
- *   vfs_cli_k_reg_<fstype> — backend register → VFS (one per backend thread)
- * Never share one reply port across concurrent callers (preemption / SMP).
+ * Leaf FS backends: ipc_rpc_coop_server_loop (single listen + engine).
+ * Do not use ipc_rpc_cd_* here — leaves have no nested listen pressure;
+ * nest reply uses @n + transfer to VFS data thread (vfs_server_thread_get).
+ *
+ * Reply ports (PORT_NAMING): vfs_cli_k_t<tid>, vfs_cli_k_reg_<fstype>.
+ * Never share one reply port across concurrent callers.
  */
 
 #define VFS_BACKEND_IPC_OPC_FIRST (KMSG_OP_SYSTEM_END + 1u)
@@ -36,9 +38,8 @@
 i64 vfs_backend_ipc_call(vfs_backend_req_t *req);
 
 /*
- * Start nested backend RPC from a coop job (port try_send request; nest-token
- * reply via transfer to vfs listen). SUCCESS → NESTED_RECV; -E_REND_AGAIN →
- * NESTED_SEND / slot busy.
+ * Nested backend RPC from VFS data-plane job (port try_send; nest-token reply
+ * via transfer to VFS data). SUCCESS → NESTED_RECV; -E_REND_AGAIN → * NESTED_SEND / slot busy.
  */
 error_t vfs_backend_ipc_coop_nested(ipc_rpc_coop_job_t *job,
                                     vfs_backend_req_t *req);

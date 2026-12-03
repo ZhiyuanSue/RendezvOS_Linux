@@ -5,6 +5,14 @@ Format: Context / Decision / Consequences.
 
 ---
 
+## 2026-12-03 | VFS = control + data (cd); RPC framework hosts the model
+
+- Context: Single-thread `ipc_rpc_coop_server_loop` on `vfs_listen` mixes accept with nested FS work. Desired model: FTP-style control (blocking listen / match) + one data thread (inbox, continuation/jobs, outbound try_send/transfer); empty data inbox yields via `schedule()` (no new core block). Policy stays in `linux_layer/ipc`, not core.
+- Decision: Add **`ipc_rpc_cd_control_loop` / `ipc_rpc_cd_data_loop`**. VFS **control spawns data**, then blocking-listens; forward uses core **`ipc_system_deliver_to`** only (known peer, no port rendezvous — `ipc.h` / `20` §7.3; MSQ 假出队见 `18` §1.5). Data runs coop jobs; nest replies → `vfs_server_thread_get()` (data). **Leaf backends stay `ipc_rpc_coop_server_loop`** (no cd). **clean stays `ipc_server_coop_loop`**. Client reply still reply-port. **No** per-msg worker; **no** core inbox-wait yet.
+- Consequences: Three server shapes documented in `IPC_RPC_FRAMEWORK.md`; VFS gains one control thread; backends/clean unchanged in shape.
+
+---
+
 ## 2026-08-22 | exit_state: NOTIFIED replaces exit_notify_sent; Link B via proc_has_wait_reaper
 
 - Context: v2 bring-up used `LINUX_EXIT_REAPED` at sys_exit for Link B orphans plus a separate `exit_notify_sent` flag for Link A dedup — two parallel encodings of the same protocol fork.
@@ -270,7 +278,7 @@ Format: Context / Decision / Consequences.
 ## 2026-03 | Hybrid kernel: core primitives + server threads via IPC
 
 - Context:
-  - `core/` implements the minimal kernel core: scheduling/thread management, memory primitives (PMM/Nexus/map/unmap), and fast IPC/port-based object lookup.
+  - `core/` implements the minimal kernel core: scheduling/thread management, memory primitives (PMM/radix/`map_handler`/unmap), and fast IPC/port-based object lookup.
   - Higher-level “Linux compatibility” and syscall semantics are implemented as in-kernel `servers/` (and other kernel-mode services).
   - Syscalls in `linux_layer/` typically do not execute heavy cleanup directly; they send requests via IPC ports to the corresponding server thread.
   - Some teardown actions (e.g. `exit` cleanup) must be performed outside the caller’s unsafe execution context (stack/vspace hazards), similar to the motivation behind `clean_server`.

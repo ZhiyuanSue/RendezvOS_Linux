@@ -96,7 +96,7 @@ static inline void cleanup_list(struct list_entry* list) { ... }
 static inline void cleanup_list(struct list_entry* list,
                                 bool delete_nodes) {
     if (delete_nodes)
-        delete_nexus_entry(...);
+        delete_range_entry(...); /* illustrative */
 }
 ```
 
@@ -238,7 +238,7 @@ Code quality improves through multiple iterations:
 
 **Abstract patterns over specific rules**:
 
-- ❌ Bad: "nexus nodes must use cached_ppn field"
+- ❌ Bad: "this struct field must always hold cached_ppn"
 - ✅ Good: "Union field repurposing requires safety analysis and documentation"
 
 - ❌ Bad: "Use goto for cleanup in all functions"
@@ -268,7 +268,7 @@ Code quality improves through multiple iterations:
 
 ## Pattern Log (append-only)
 
-- 2026-04-16: Initial extraction from nexus_update_range_flags optimization:
+- 2026-04-16: Initial extraction from a range-flags update optimization:
   - Field repurposing with union type safety
   - Performance optimization three questions
   - Full rollback atomicity pattern

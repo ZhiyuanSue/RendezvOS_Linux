@@ -35,7 +35,7 @@ Format characters (whitespace ignored; one char per parameter):
 | `q` | `i64` |
 | `i` | `i32` |
 | `u` | `u32` |
-| `s` | C string (`char*`; length = `strlen`, no trailing NUL in wire) |
+| `s` | C string (`char*`); wire length is `strlen+1` and **includes** the trailing NUL |
 | `t` | Same wire as `s`; **by convention**, a **registered port name** (global port table) for reply routing (see Request–reply). |
 
 Unpack: for `s`/`t`, the returned `char*` points into the message buffer; copy if needed after the message is freed.
@@ -50,11 +50,11 @@ For `printf`, GCC/Clang can use `__attribute__((format(printf, ...)))` so **mism
 
 Today, many paths are **one-way** (e.g. clean server reaps a thread; no reply `Msg_Data_t`). For RPC-style calls, the natural transport is still `Message_t` on a `Message_Port_t`.
 
-**Port name grammar (canonical):** [`../linux_compat/protocols/PORT_NAMING.md`](../linux_compat/protocols/PORT_NAMING.md) — encode `(service, cpu, local_id)` or client `(service, caller_id)`; do not invent ad-hoc strings for `register_port`.
+**Port name grammar (canonical):** [`../linux_compat/protocols/PORT_NAMING.md`](../linux_compat/protocols/PORT_NAMING.md) — encode `(service, cpu, local_id)` or client `(service, caller_id)`; do not invent ad-hoc strings for `register_named_port`.
 
 **Intended pattern (name-based reply port, aligns with your idea):**
 
-1. The **caller** creates or owns a port, **registers** it in the global table under a stable name (see `register_port`, `PORT_NAME_LEN_MAX`, and **PORT_NAMING.md**).
+1. The **caller** creates or owns a port, **registers** it in the global table under a stable name (see `register_named_port`, `PORT_NAME_LEN_MAX`, and **PORT_NAMING.md**).
 2. The **request TLV** includes a leading `t` (or a dedicated position agreed per opcode) carrying that **port name string**.
 3. The **callee** unpacks the TLV, resolves the name with `thread_lookup_port` / `port_table_lookup` (same mechanism as today’s string ports), builds a reply `Msg_Data_t` (also TLV + `kmsg` if the reply is kernel-control), enqueues on the current thread, and `send_msg(reply_port)`.
 
@@ -84,7 +84,8 @@ Authoritative protocol: [`doc/linux_compat/protocols/EXIT_CLEAN.md`](../linux_co
 - EXIT_NOTIFY wire: **`LINUX_KMSG_FMT_EXIT_NOTIFY "q p i"`** (pid, proc*, exit_code).
 - `wait4` / init reaper: decode **`proc*`**; **`linux_proc_reap`** = fini + ref_put (zombie shell; no RPC).
 - `pending_exits` / init reap queue store **`proc*`** for later consume (no extra ref_get).
-- clean_server: shared `clean_listen`, one `ipc_server_coop_loop` thread per CPU; EXIT_NOTIFY is try_deliver + park (no one-shot thread).
+- clean_server: shared `clean_listen`, one `ipc_server_coop_loop` thread per CPU (one-way shape); EXIT_NOTIFY is try_deliver + park (no one-shot thread).
+- VFS: `ipc_rpc_cd_*` (control + data); leaf backends: `ipc_rpc_coop_server_loop`.
 
 ## Init and layering
 

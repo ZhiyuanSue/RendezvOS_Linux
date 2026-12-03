@@ -18,7 +18,7 @@
 2. **记录不得跨页**：`elem_size ≤ PAGE_SIZE`，每页 `PAGE_SIZE / elem_size` 个完整记录。  
 3. **软上限** `VFS_SLICE_TABLE_SOFT_MAX`（默认 1<<20），小表可在 init 后下调 `soft_max`。  
 4. **OOM**：grow / `m_alloc` 失败返回错误；`ensure_cap` 中途失败回滚逻辑 size。  
-5. **VFS listen 单线程**：表无内部锁。  
+5. **VFS data 单飞**：control 只转发；namespace/handle 表无内部锁（串行在 data）。  
 6. **readdir**：临时 slice 表存名字；插入失败传播 `-ENOMEM`。  
 7. **ramfs 条目**：原地 tombstone（`alive`），禁止 unlink 时 swap-with-last。  
 8. **push 后 ptr 失败**：一律 `pop_last`，避免 orphan 槽。

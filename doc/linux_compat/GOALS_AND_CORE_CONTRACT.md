@@ -132,7 +132,7 @@ compat **假定** core 已提供下列机制；**不要求** core 理解 Linux�
 **compat 当前不依赖、core 不提供：**
 
 - `cancel_ipc`（用 `ipc_try_send_msg` + 协议消息替代，见 `core/docs/ipc.md`）
-- 独立 VMA / Nexus
+- 独立 VMA 子系统（radix 为虚存真源）
 - VFS、fd、pipe、socket（在 servers/compat）
 - swap、异步 log  
 - 第二物理池 / DMA zone **策略**（core 已有多 zone 骨架：`configure_pmm_zones_hook`；是否切 DMA 归平台/设备）

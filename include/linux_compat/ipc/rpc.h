@@ -14,14 +14,15 @@
 #include <rendezvos/task/thread.h>
 
 /*
- * IPC helpers on core send_msg/recv_msg + kmsg TLV (reply port = 't').
+ * Compat RPC / server runtime on core IPC (send/recv/try/transfer/system_deliver).
  *
- * Listen models (no per-message OS worker pool — do not reintroduce):
- *   ipc_server_coop_loop       — one-way: try_recv + poll parked work
- *   ipc_rpc_coop_server_loop   — request–reply coop (park reply / nested)
+ * Server shapes (no per-message OS worker pool):
+ *   ipc_server_coop_loop      — one-way listen
+ *   ipc_rpc_coop_server_loop  — request–reply, single listen thread (leaf)
+ *   ipc_rpc_cd_*              — request–reply, control listen + data inbox
  *
- * Nested reply uses enqueue + ipc_transfer_message to the nest caller
- * (see nest token @n*); nested request still uses listen-port try_send.
+ * Nested: request = port try_send; reply = nest token + transfer/deliver to
+ * the nest-caller thread (data plane drains inbox).
  */
 
 #define IPC_RPC_RESP_OPCODE_DEFAULT 0u
@@ -118,46 +119,28 @@ void ipc_server_coop_loop(const char* listen_port_name,
                           ipc_server_poll_fn_t poll_pending, void* poll_ctx);
 
 /* ========================================================================
- * Request–reply cooperative server (park reply / nested RPC)
+ * Request–reply engine (shared by leaf listen and cd data plane)
  *
- * Listen thread send_msg_queue is a single FIFO not demuxed by destination
- * port: at most one in-flight try_send payload may live there. The coop
- * queue serializes that slot (send_owner). Jobs waiting for reply keep only
- * (reply_port, result) until they own the slot.
- *
- * Nested request: still port try_send to the backend listen port (leaf may
- * be blocked in recv_msg — pure transfer would not wake it).
- *
- * Nested reply: leaf enqueue + ipc_transfer_message to the nest caller
- * thread (VFS listen). Caller is in NESTED_RECV with parked coop poll, so
- * it drains recv_msg_queue — no reply port / try_recv rendezvous.
- * TLV 't' carries a nest token (@n<cookie>), not a registered port name.
+ * send_msg_queue is one FIFO: send_owner serializes in-flight try_send.
+ * Nested request = port try_send; nested reply = @n cookie + transfer to the
+ * nest-caller thread (must be draining inbox, not blocking recv_msg).
  * ======================================================================== */
 
-/* Nest-reply kmsg (leaf → nest caller). Demux by cookie among NESTED_RECV jobs. */
 #define IPC_RPC_NEST_RESP_OPCODE 0xFFFDu
 #define IPC_RPC_NEST_RESP_FMT    "qq" /* cookie, result */
 #define IPC_RPC_NEST_TOKEN_PFX   "@n"
 
 typedef enum {
         IPC_RPC_COOP_ST_NONE = 0,
-        IPC_RPC_COOP_ST_NEED_REPLY, /* result ready; need try_send to client */
-        IPC_RPC_COOP_ST_NESTED_SEND, /* nested req on send queue; try_send */
-        IPC_RPC_COOP_ST_NESTED_RECV, /* waiting nest reply on recv queue */
+        IPC_RPC_COOP_ST_NEED_REPLY,
+        IPC_RPC_COOP_ST_NESTED_SEND,
+        IPC_RPC_COOP_ST_NESTED_RECV,
 } ipc_rpc_coop_job_state_t;
 
 typedef enum {
-        /* Framework will reply with *result_out (or job already NEED_REPLY). */
-        IPC_RPC_COOP_HANDLED = 0,
-        /* Job stays parked (nested in flight / cookie work); no auto-reply. */
-        IPC_RPC_COOP_PARKED = 1,
-/*
- * Handler already completed the reply:
- *   - nest: ipc_rpc_nest_reply_transfer
- *   - sync client: blocking ipc_rpc_reply
- * Framework only releases the job — do not set_result / try_send again.
- */
-        IPC_RPC_COOP_REPLIED = 2,
+        IPC_RPC_COOP_HANDLED = 0, /* framework replies with *result_out */
+        IPC_RPC_COOP_PARKED = 1, /* nested / cookie; no auto-reply */
+        IPC_RPC_COOP_REPLIED = 2, /* handler already replied; release only */
 } ipc_rpc_coop_disp_t;
 
 struct ipc_rpc_coop_queue;
@@ -169,100 +152,75 @@ typedef struct ipc_rpc_coop_job {
         ipc_rpc_coop_job_state_t state;
         char reply_port[PORT_NAME_LEN_MAX];
         i64 result;
-        void* cookie; /* server-private */
-        /* Nested RPC (request via backend listen port; reply via transfer) */
+        void* cookie;
         char nested_server[PORT_NAME_LEN_MAX];
         u64 nest_cookie;
-        char nest_token[PORT_NAME_LEN_MAX]; /* TLV 't' = @n<cookie> */
+        char nest_token[PORT_NAME_LEN_MAX];
         i64 nested_result;
-        bool reply_payload_queued; /* listen send queue holds our msg */
+        bool reply_payload_queued;
 } ipc_rpc_coop_job_t;
 
 typedef struct ipc_rpc_coop_queue {
         struct list_entry jobs;
         bool inited;
-        ipc_rpc_coop_job_t* send_owner; /* exclusive listen send-queue user */
+        ipc_rpc_coop_job_t* send_owner;
         void (*resume_fn)(ipc_rpc_coop_job_t* job, i64 nested_result,
                           void* ctx);
         void* resume_ctx;
 } ipc_rpc_coop_queue_t;
 
-/*
- * Coop handler: job->reply_port already set from request TLV 't'.
- * HANDLED: set *result_out (unless already NEED_REPLY via set_result).
- * PARKED: nested_call / cookie; resume_fn or later set_result completes.
- * REPLIED: handler already replied; framework releases job only.
- */
 typedef ipc_rpc_coop_disp_t (*ipc_rpc_coop_handler_t)(ipc_rpc_coop_job_t* job,
                                                       u32 opcode,
                                                       const kmsg_t* km,
                                                       i64* result_out);
 
 void ipc_rpc_coop_queue_init(ipc_rpc_coop_queue_t* q);
-
 void ipc_rpc_coop_queue_set_resume(ipc_rpc_coop_queue_t* q,
                                    void (*resume_fn)(ipc_rpc_coop_job_t* job,
                                                      i64 nested_result,
                                                      void* ctx),
                                    void* resume_ctx);
-
-/* Alloc+link job; copies reply_port. NULL on OOM / bad name. */
 ipc_rpc_coop_job_t* ipc_rpc_coop_job_create(ipc_rpc_coop_queue_t* q,
                                             const char* reply_port);
-
-/* Mark NEED_REPLY (clears nested state except held ports released). */
 void ipc_rpc_coop_job_set_result(ipc_rpc_coop_job_t* job, i64 result);
-
-/* Unlink, drop send ownership / nest state, free. */
 void ipc_rpc_coop_job_release(ipc_rpc_coop_job_t* job);
 
 bool ipc_rpc_is_nest_token(const char* name);
 u64 ipc_rpc_nest_token_cookie(const char* name);
 
-/*
- * Leaf → nest-caller reply: enqueue on self + ipc_transfer_message(self, peer).
- * Retries with schedule() on transient failure. Peer must be draining its
- * recv queue (coop NESTED_RECV poll) — transfer does not wake recv_msg.
- */
+/* Leaf → nest caller: enqueue + ipc_transfer_message (peer drains inbox). */
 bool ipc_rpc_nest_reply_transfer(Thread_Base* peer, u64 cookie, i64 result);
 
-/*
- * Begin nested RPC from the listen thread.
- * Request: try_send to @server_port_name (port rendezvous).
- * Reply: leaf uses nest token + ipc_rpc_nest_reply_transfer to this thread.
- * SUCCESS → job NESTED_RECV (send slot free).
- * -E_REND_AGAIN → NESTED_SEND if we own the send slot; or slot busy (no state
- * change — caller should PARKED and retry later).
- * Other errors: hard fail (job unchanged or released by caller).
- */
 error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
                                     const char* server_port_name,
                                     u32 req_opcode, const char* req_fmt,
                                     va_list ap);
-
 error_t ipc_rpc_coop_nested_call(ipc_rpc_coop_job_t* job,
                                  const char* server_port_name, u32 req_opcode,
                                  const char* req_fmt, ...);
 
-/*
- * Progress NEED_REPLY / NESTED_* jobs (includes draining nest-reply inbox).
- * Never schedule()-spin. module/resp_* are the *client* reply kmsg.
- */
 void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u32 module,
                              u32 resp_opcode, const char* resp_fmt);
-
-/* True if @msg was a nest reply and was applied (caller must ref_put msg). */
 bool ipc_rpc_coop_try_apply_nest_resp(ipc_rpc_coop_queue_t* q, Message_t* msg);
 
-/*
- * Request–reply coop listen. poll_extra runs after queue_poll each turn
- * (e.g. server-private FSM). Does not spawn workers.
- */
+/* Leaf: one thread listens + runs the engine (backends). */
 void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
                               u32 resp_opcode, const char* resp_fmt,
                               ipc_rpc_coop_handler_t handler,
                               ipc_rpc_coop_queue_t* q,
                               ipc_server_poll_fn_t poll_extra,
                               void* poll_extra_ctx);
+
+/*
+ * Control + data: control blocking-recvs listen and ipc_system_deliver_to(data);
+ * data runs the same engine on its inbox only (schedule when empty).
+ * Caller typically: control thread gen_thread(data) then cd_control_loop.
+ */
+void ipc_rpc_cd_data_loop(u32 service_id, u32 resp_opcode, const char* resp_fmt,
+                          ipc_rpc_coop_handler_t handler, ipc_rpc_coop_queue_t* q,
+                          ipc_server_poll_fn_t poll_extra, void* poll_extra_ctx,
+                          Thread_Base** data_thread_slot);
+void ipc_rpc_cd_control_loop(const char* listen_port_name,
+                             Thread_Base** data_thread_slot);
 
 #endif /* _LINUX_COMPAT_IPC_RPC_H_ */

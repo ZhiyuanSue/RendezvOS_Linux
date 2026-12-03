@@ -540,7 +540,7 @@ void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
         if (!q->inited) {
                 ipc_rpc_coop_queue_init(q);
         }
-        /* Store service in resume_ctx (no nested resume for leaves). */
+        /* Leaf shape: single-thread coop listen (framework). */
         ipc_rpc_coop_queue_set_resume(q, NULL, (void *)service);
 
         ipc_rpc_coop_server_loop(listen_port_name,

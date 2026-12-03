@@ -1,6 +1,4 @@
-/*
- * Global VFS server — coop listen loop (decode in vfs_coop.c).
- */
+/* VFS: control owns vfs_listen, spawns data, deliver_to; data runs coop engine. */
 
 #include <modules/log/log.h>
 #include <common/stdbool.h>
@@ -12,7 +10,6 @@
 #include <rendezvos/task/initcall.h>
 #include <rendezvos/ipc/named_port.h>
 #include <rendezvos/ipc/port.h>
-#include <rendezvos/ipc/named_port.h>
 #include <rendezvos/task/thread.h>
 #include <rendezvos/task/thread_loader.h>
 
@@ -23,12 +20,15 @@
 extern char rootfs_cpio_start[];
 extern char rootfs_cpio_end[];
 
+/* Data thread: nest replies and FS work target this pointer. */
 static Thread_Base *vfs_server_thread_ptr = NULL;
+static Thread_Base *vfs_control_thread_ptr = NULL;
 static u32 vfs_server_service_id;
 static bool vfs_service_data_done;
 static bool vfs_server_thread_done;
 
-static char vfs_server_thread_name[] = "vfs_server_thread";
+static char vfs_data_thread_name[] = "vfs_data_thread";
+static char vfs_control_thread_name[] = "vfs_control_thread";
 
 extern struct Port_Table *global_port_table;
 
@@ -39,17 +39,38 @@ Thread_Base *vfs_server_thread_get(void)
         return vfs_server_thread_ptr;
 }
 
-static void vfs_server_thread_entry(void)
+static void vfs_data_thread_entry(void)
 {
         vfs_coop_queue_prepare(&vfs_server_coop_q);
-        ipc_rpc_coop_server_loop(VFS_SERVER_PORT_NAME,
-                                 vfs_server_service_id,
-                                 KMSG_OP_VFS_RESP,
-                                 VFS_KMSG_FMT_RESP,
-                                 vfs_coop_handler,
-                                 &vfs_server_coop_q,
-                                 NULL,
-                                 NULL);
+        ipc_rpc_cd_data_loop(vfs_server_service_id,
+                             KMSG_OP_VFS_RESP,
+                             VFS_KMSG_FMT_RESP,
+                             vfs_coop_handler,
+                             &vfs_server_coop_q,
+                             NULL,
+                             NULL,
+                             &vfs_server_thread_ptr);
+}
+
+static void vfs_control_thread_entry(void)
+{
+        error_t err;
+
+        /*
+         * Control derives data (FTP-style): listen owner creates the worker,
+         * then only matches + forwards. Nest peers use vfs_server_thread_get().
+         */
+        err = gen_thread_from_func(&vfs_server_thread_ptr,
+                                   (kthread_func)vfs_data_thread_entry,
+                                   vfs_data_thread_name,
+                                   percpu(core_tm),
+                                   NULL);
+        if (err != REND_SUCCESS) {
+                pr_error("[VFS] control failed to spawn data: %d\n", (int)err);
+                return;
+        }
+
+        ipc_rpc_cd_control_loop(VFS_SERVER_PORT_NAME, &vfs_server_thread_ptr);
 }
 
 static void vfs_service_data_init(void)
@@ -102,7 +123,7 @@ static void vfs_server_init(void)
                 return;
         }
 
-        pr_info("[VFS] server thread init on CPU %llu\n",
+        pr_info("[VFS] control+data server init on CPU %llu\n",
                 (u64)percpu(cpu_number));
 
         port = create_named_message_port(VFS_SERVER_PORT_NAME, NULL, NULL);
@@ -127,13 +148,13 @@ static void vfs_server_init(void)
                 vfs_server_service_id,
                 (u64)percpu(cpu_number));
 
-        err = gen_thread_from_func(&vfs_server_thread_ptr,
-                                   (kthread_func)vfs_server_thread_entry,
-                                   vfs_server_thread_name,
+        err = gen_thread_from_func(&vfs_control_thread_ptr,
+                                   (kthread_func)vfs_control_thread_entry,
+                                   vfs_control_thread_name,
                                    percpu(core_tm),
                                    NULL);
         if (err != REND_SUCCESS) {
-                pr_error("[VFS] gen_thread_from_func failed: %d\n", (int)err);
+                pr_error("[VFS] gen control thread failed: %d\n", (int)err);
                 return;
         }
 

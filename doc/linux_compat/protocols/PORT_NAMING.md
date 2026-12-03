@@ -1,7 +1,7 @@
 # Port 命名约定（canonical）
 
 **地位**：`linux_layer/` / `servers/` 里凡注册进 **全局 `global_port_table`** 的端口名，必须遵守本文。  
-撞名 → `register_port` 失败 / 消息丢到错误端点 / 退出路径 `via_table=NULL` 一类故障，已反复出现。
+撞名 → `register_named_port` 失败 / 消息丢到错误端点 / 退出路径 `via_table=NULL` 一类故障，已反复出现。
 
 **相关**：[`IPC_RPC_FRAMEWORK.md`](IPC_RPC_FRAMEWORK.md)（RPC）、[`../../ai/IPC_MESSAGE.md`](../../ai/IPC_MESSAGE.md)（`t` = reply 端口名）、core 表实现见 `core/docs/USING_CORE.md`（IPC）。
 
@@ -110,10 +110,10 @@ Client **不**编码 cpu：reply 跟进程走，不跟某核的 server 实例绑
 
 两类持有方式（与 A3 owner-list / `*_put_owner_ref` 对齐）：
 
-1. **共享服务 listen（clean / VFS / backend…）**：`create(..., NULL)` → `register` → **`named_message_port_put_owner_ref`**。只留表 pin；端口「归表」，不靠某线程的 owned 链，也不另存全局 create 指针。主动拆除走 `unregister_port`（摘表 + 放表 pin）。
-2. **线程归属（client reply、单属主 server 如 powerd）**：`create(..., &thread->owned_named_ports)` → `register` → **保留 create**（仍挂在 owned 链上），直到主动 `put_owner_ref` 或线程 exit 两阶段收尸。`get_or_create` 另给 caller 的 lookup pin，与 create 分开。
+1. **共享服务 listen（clean / VFS / backend…）**：`create(..., NULL)` → `register_named_port` → **`named_message_port_put_owner_ref`**。只留表 pin；端口「归表」，不靠某线程的 owned 链，也不另存全局 create 指针。主动拆除走 `unregister_named_port`（摘表 + 放表 pin）。
+2. **线程归属（client reply、单属主 server 如 powerd）**：`create(..., &thread->owned_named_ports)` → `register_named_port` → **保留 create**（仍挂在 owned 链上），直到主动 `put_owner_ref` 或线程 exit 两阶段收尸。`get_or_create` 另给 caller 的 lookup pin，与 create 分开。
 
-不要在「无表 pin」时把 create 放光却假设名字永在（`register` 失败路径必须 `put_owner_ref`）。Worker 退出：先 `unregister_port(work_name)`，再释放结构。Client reply：进程 teardown 时按 `{service}_cli_{pid}` unregister（`ipc_rpc_unregister_port_by_pid`）。
+不要在「无表 pin」时把 create 放光却假设名字永在（`register_named_port` 失败路径必须 `put_owner_ref`）。Worker 退出：先 `unregister_named_port(work_name)`，再释放结构。Client reply：进程 teardown 时按 `{service}_cli_{pid}` unregister（`ipc_rpc_unregister_port_by_pid`）。
 
 **Lookup 只用拼出来的全名**；禁止靠「猜前缀」或 per-thread 私货绕过全局表约定。
 

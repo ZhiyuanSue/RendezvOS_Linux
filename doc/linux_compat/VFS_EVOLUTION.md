@@ -191,8 +191,8 @@ servers/fs/              namespace 树、page cache、mount、perm、ramfs/cpio 
 | P6-4 | `VFS_IMPLEMENTATION_STATUS.md` | ✅ |
 | P6-5 | `FD_TABLE.md` | ✅ |
 | P6-6 | `DIRECTORY_PHASE.md` 归档标记 | ✅ |
-| P6-7 | `PROGRESS.md` 与 52/52 对齐 | ⬜ |
-| P6-8 | `VFS_SERVER_IPC.md` MOUNT/rename opcodes | ⬜ |
+| P6-7 | `PROGRESS.md` 与 52/52 对齐 | ✅ 2026-12-03 按代码重核 |
+| P6-8 | `VFS_SERVER_IPC.md` MOUNT/rename opcodes | 🚧 协议文已跟 cd 拓扑；opcode 表仍可扫 |
 
 ---
 

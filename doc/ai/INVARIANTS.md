@@ -83,11 +83,11 @@ If a change breaks or modifies an invariant, update this file in the same commit
 
 - `Task_Manager` is **per CPU** (`percpu(core_tm)`). `thread->tm` points at the
   manager that owns `sched_thread_list` for that thread.
-- `schedule()` walks `sched_thread_list` without a lock. Any path that
-  **removes** a thread/task from those lists or mutates `current_thread` must
-  not run concurrently with the **owner CPU’s** scheduler
-  on the same lists—unless a dedicated lock or owner-CPU-only execution is
-  established.
+- `schedule()` holds the per-CPU `Task_Manager::sched_lock` while selecting
+  the next ready thread from `sched_thread_list`, then drops the lock before
+  `switch_to`. Any path that **removes** a thread from those lists or mutates
+  `current_thread` must still not race the **owner CPU’s** scheduler on the
+  same lists without that lock (or owner-CPU-only execution).
 - Default `sys_exit` sends cleanup to the **shared** `clean_listen` port. Each
   CPU runs a clean server thread that `recv_msg` on that same port, so a reap
   from core0 may run on core1. Cross-CPU teardown must still honor

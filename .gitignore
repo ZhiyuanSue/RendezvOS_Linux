@@ -23,4 +23,3 @@ build/busybox-*/
 *.log
 __pycache__/
 .claude/
-.cursor/

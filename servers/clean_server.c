@@ -1,3 +1,7 @@
+/*
+ * clean_server: one-way ipc_server_coop_loop (framework).
+ * Shared clean_listen; one coop thread per CPU. EXIT_NOTIFY = try_deliver+park.
+ */
 #include <modules/log/log.h>
 #include <rendezvos/ipc/named_port.h>
 #include <common/types.h>

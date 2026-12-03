@@ -9,7 +9,7 @@ This folder stores persistent AI collaboration artifacts for the whole repositor
 - **Repository documentation map:** [`../README.md`](../README.md).
 - **How to use core (canonical, not in this folder):** [`core/docs/USING_CORE.md`](../../core/docs/USING_CORE.md); API index [`core/docs/GUIDE.md`](../../core/docs/GUIDE.md) §6.
 - Before `linux_layer/` / `servers/`: follow `USING_CORE.md`; record gaps here or in `doc/linux_compat/`, not duplicate core usage docs upstream.
-- **Stale core API drafts:** [`archive/core_api_stale/README.md`](archive/core_api_stale/README.md).
+- **Archived docs:** [`archive/README.md`](archive/README.md).
 - `AI_CHECKLIST.md`: mandatory review checklist for AI-assisted changes.
 - `CODE_QUALITY_PATTERNS.md`: abstract patterns distilled from real optimizations (patterns > specific rules).
 - `ASSIST_HISTORY.md`: append-only change history for AI-assisted commits.
@@ -22,7 +22,7 @@ This folder stores persistent AI collaboration artifacts for the whole repositor
 - **Linux compat progress index**: [`../linux_compat/PROGRESS.md`](../linux_compat/PROGRESS.md) (roadmap → status → gaps).
 - `RED_TEAM_REVIEW.md`: adversarial review checklist for regression hunting.
 - `DOC_REVIEW_TRACKER.md`: living tracker for `core/docs/v0.1/full/` review status, residuals, and fixes (updated each round).
-- `archive/`: monthly archived history files (including nexus legacy docs).
+- `archive/`: superseded / archived AI docs (see `archive/README.md`).
 
 ## Workflow
 

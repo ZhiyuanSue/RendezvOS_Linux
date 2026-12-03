@@ -141,7 +141,7 @@
 #### 3. mprotect
 - **实现质量**：9/10
 - **技术约束**：
-  - 批量更新 radix 影子标志与页表项（旧 nexus API 已废除）
+  - 批量更新 radix 影子标志与页表项
   - 兼容层封装：`linux_mm_update_range_flags`
 - **实现要点**：
   ```c
@@ -154,7 +154,7 @@
   ```
 - **依赖 core/能力**：
   - `mm_user_utils_set_range_flags()` / radix `change_*`（经 linux_mm 封装）
-  - 模式常量现为 `MM_USER_RANGE_FLAGS_*`（非 `NEXUS_RANGE_FLAGS_*`）
+  - 模式常量：`MM_USER_RANGE_FLAGS_*`
 
 #### 4. mremap
 - **实现质量**：6/10 ⚠️ **需要改进**
@@ -248,7 +248,7 @@ error_t mm_user_utils_set_range_flags(VSpace* vs, vaddr range_start, ...,
   - `MM_USER_RANGE_FLAGS_ABSOLUTE`：设置为指定 flags
   - `MM_USER_RANGE_FLAGS_DELTA`：增删 flags
   - `MM_USER_RANGE_FLAGS_DELTA_PTE_ONLY`：只改 PTE（fork COW 常用）
-- **说明**：旧 `nexus_update_range_flags` / `NEXUS_RANGE_FLAGS_*` 已随 nexus 废除；compat 侧常见入口为 `linux_mm_update_range_flags`。
+- **说明**：compat 侧常见入口为 `linux_mm_update_range_flags`（经 `mm_user_utils` / radix）。
 
 ### 2. 物理内存管理
 

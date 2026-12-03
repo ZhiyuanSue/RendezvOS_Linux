@@ -255,7 +255,7 @@ bool found = vmm_radix_tree_find_first_occupied_interval(
 - **core/include/rendezvos/mm/mm_user_utils.h** - 编排层API文档
 - **core/docs/memory.md** - 内存系统设计文档（已更新）
 - **doc/linux_compat/MM_AND_COW.md** - Linux兼容层内存设计
-- **doc/ai/MM_VSPACE_RADIX_LAYERING.md** - 分层架构详解
+- **core/docs/memory.md** / **USING_CORE.md** - 现行 MM 分层与 API
 
 ---
 

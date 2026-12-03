@@ -44,7 +44,7 @@ See [`linux_compat/README.md`](linux_compat/README.md). Archived drafts: [`linux
 | [`linux_compat/protocols/PORT_NAMING.md`](linux_compat/protocols/PORT_NAMING.md) | **全局 port 命名约定**（service / cpu / worker） |
 | [`DECISIONS.md`](ai/DECISIONS.md) | ADR-lite |
 
-Stale core API drafts: [`ai/archive/core_api_stale/README.md`](ai/archive/core_api_stale/README.md).
+AI doc archive: [`ai/archive/README.md`](ai/archive/README.md).
 
 ---
 
