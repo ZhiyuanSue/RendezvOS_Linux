@@ -27,11 +27,10 @@
 /*
  * FAT32 FSM — doc/linux_compat/protocols/FAT32_FSM.md
  * Control forwards listen → data; wait on blk via nest resp inbox.
+ * Parser is resumable fat32_step_t; miss fills one cluster then resume.
  */
 
 extern struct Port_Table *global_port_table;
-
-#define VFS_FAT32_WIN_SLOTS 8u
 
 static u32 vfs_fat32_service_id;
 static Thread_Base *vfs_fat32_control_ptr;
@@ -114,11 +113,6 @@ enum vfs_fat32_op {
         VFS_FAT32_OP_READDIR,
 };
 
-typedef struct vfs_fat32_win {
-        u64 off;
-        u64 len;
-} vfs_fat32_win_t;
-
 typedef struct vfs_fat32_job {
         struct vfs_fat32_job *next;
         fat_fsm_state_t state;
@@ -136,12 +130,13 @@ typedef struct vfs_fat32_job {
 
         u8 *scratch;
         u32 bpc;
-        vfs_fat32_win_t wins[VFS_FAT32_WIN_SLOTS];
-        u32 fill_slot;
+        u64 clus_off;
+        u64 clus_len;
         u64 miss_off;
         bool miss;
         u64 blk_off;
         u64 blk_len;
+        fat32_step_t walk;
         ipc_rpc_nest_tx_t nest;
         fsm_hang_timeout_t hang;
 } vfs_fat32_job_t;
@@ -250,22 +245,16 @@ static void vfs_fat32_complete(vfs_fat32_job_t *j, i64 result)
 static i64 vfs_fat32_window_read(u64 offset, void *buf, u64 len, void *ctx)
 {
         vfs_fat32_job_t *j = vfs_fat32_io_job;
-        u32 i;
 
         (void)ctx;
         if (!j || !buf || !j->scratch || j->bpc == 0)
                 return -LINUX_EINVAL;
-        for (i = 0; i < VFS_FAT32_WIN_SLOTS; i++) {
-                vfs_fat32_win_t *w = &j->wins[i];
-
-                if (w->len == 0)
-                        continue;
-                if (offset >= w->off && offset + len <= w->off + w->len) {
-                        memcpy(buf,
-                               j->scratch + (u64)i * j->bpc + (offset - w->off),
-                               (size_t)len);
-                        return (i64)len;
-                }
+        if (len != 0 && offset + len < offset)
+                return -LINUX_EINVAL;
+        if (j->clus_len != 0 && offset >= j->clus_off
+            && offset + len <= j->clus_off + j->clus_len) {
+                memcpy(buf, j->scratch + (offset - j->clus_off), (size_t)len);
+                return (i64)len;
         }
         j->miss = true;
         j->miss_off = offset;
@@ -300,7 +289,7 @@ static bool vfs_fat32_ensure_scratch(vfs_fat32_job_t *j)
         bpc = fat32_rofs_bpc(vfs_fat32_fs);
         if (!a || !a->m_alloc || bpc == 0)
                 return false;
-        j->scratch = a->m_alloc(a, bpc * VFS_FAT32_WIN_SLOTS);
+        j->scratch = a->m_alloc(a, bpc);
         if (!j->scratch)
                 return false;
         j->bpc = bpc;
@@ -310,29 +299,19 @@ static bool vfs_fat32_ensure_scratch(vfs_fat32_job_t *j)
 static void vfs_fat32_prepare_miss_slot(vfs_fat32_job_t *j)
 {
         u32 bpc = j->bpc ? j->bpc : fat32_rofs_bpc(vfs_fat32_fs);
-        u32 i;
-        u32 slot = 0;
 
         if (bpc == 0)
                 bpc = 512;
         j->bpc = bpc;
         j->blk_off = j->miss_off - (j->miss_off % bpc);
         j->blk_len = bpc;
-
-        for (i = 0; i < VFS_FAT32_WIN_SLOTS; i++) {
-                if (j->wins[i].len == 0) {
-                        slot = i;
-                        break;
-                }
-        }
-        j->fill_slot = slot;
-        j->wins[slot].len = 0;
+        j->clus_len = 0;
 }
 
 static void vfs_fat32_commit_filled_slot(vfs_fat32_job_t *j)
 {
-        j->wins[j->fill_slot].off = j->blk_off;
-        j->wins[j->fill_slot].len = j->blk_len;
+        j->clus_off = j->blk_off;
+        j->clus_len = j->blk_len;
         j->miss = false;
 }
 
@@ -342,7 +321,7 @@ static bool vfs_fat32_retry_sends(void);
 static error_t vfs_fat32_issue_blk(vfs_fat32_job_t *j)
 {
         error_t e;
-        void *slot_buf = j->scratch + (u64)j->fill_slot * j->bpc;
+        void *slot_buf = j->scratch;
 
         if (vfs_fat32_send_owner && vfs_fat32_send_owner != j)
                 return -E_REND_AGAIN;
@@ -396,9 +375,7 @@ static void vfs_fat32_progress(vfs_fat32_job_t *j, i64 nested_result)
                        (unsigned long long)j->blk_len,
                        (int)j->state,
                        (int)j->op);
-                if (nested_result < 0
-                    || (u64)nested_result != j->blk_len
-                    || j->fill_slot >= VFS_FAT32_WIN_SLOTS) {
+                if (nested_result < 0 || (u64)nested_result != j->blk_len) {
                         vfs_fat32_complete(j,
                                            nested_result < 0 ? nested_result
                                                              : -LINUX_EIO);
@@ -418,34 +395,19 @@ static void vfs_fat32_progress(vfs_fat32_job_t *j, i64 nested_result)
         fat32_rofs_set_read(vfs_fat32_fs, vfs_fat32_window_read, NULL);
         vfs_fat32_io_job = j;
 
-        switch (j->op) {
-        case VFS_FAT32_OP_LOOKUP:
-                r = fat32_rofs_lookup_r(vfs_fat32_fs, j->path, &st);
-                break;
-        case VFS_FAT32_OP_READ:
-                st.first_cluster = (u32)(uintptr_t)j->ino->storage;
-                st.size = (u32)j->ino->size;
-                st.is_dir = j->ino->is_dir;
-                st.mode = j->ino->mode;
-                r = fat32_rofs_read(vfs_fat32_fs, &st, j->offset, j->buf, j->len);
-                break;
-        case VFS_FAT32_OP_READDIR:
-                r = fat32_rofs_readdir(vfs_fat32_fs, j->path, j->dir_index,
-                                      j->dirent_out);
-                break;
-        default:
-                vfs_fat32_io_job = NULL;
-                vfs_fat32_complete(j, -LINUX_EINVAL);
-                return;
-        }
+        r = fat32_step_run(&j->walk, &st);
 
         vfs_fat32_io_job = NULL;
 
-        if (r == -LINUX_EAGAIN || j->miss) {
+        if (j->miss) {
                 vfs_fat32_prepare_miss_slot(j);
                 e = vfs_fat32_issue_blk(j);
                 if (e == REND_SUCCESS || e == -E_REND_AGAIN)
                         return;
+                vfs_fat32_complete(j, -LINUX_EIO);
+                return;
+        }
+        if (r == -LINUX_EAGAIN) {
                 vfs_fat32_complete(j, -LINUX_EIO);
                 return;
         }
@@ -497,6 +459,7 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
         void *buf = NULL;
         u64 offset = 0, len = 0, dir_index = 0;
         vfs_fat32_job_t *j;
+        fat32_rofs_stat_t st;
         error_t err;
         u64 cookie = 0;
         i64 nest_res = 0;
@@ -597,6 +560,7 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
                 j->op = VFS_FAT32_OP_LOOKUP;
                 strncpy(j->path, path ? path : "", sizeof(j->path) - 1);
                 j->ino_out = ino_out;
+                fat32_step_lookup_init(&j->walk, vfs_fat32_fs, j->path);
                 break;
         case FAT_MSG_READ:
                 j->op = VFS_FAT32_OP_READ;
@@ -604,12 +568,26 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
                 j->offset = offset;
                 j->len = len;
                 j->buf = buf;
+                if (!ino) {
+                        vfs_fat32_job_free(j);
+                        if (rp)
+                                vfs_fat32_reply(rp, -LINUX_EINVAL);
+                        return;
+                }
+                st.first_cluster = (u32)(uintptr_t)ino->storage;
+                st.size = (u32)ino->size;
+                st.is_dir = ino->is_dir;
+                st.mode = ino->mode;
+                fat32_step_read_init(&j->walk, vfs_fat32_fs, &st, offset, buf,
+                                     len);
                 break;
         case FAT_MSG_READDIR:
                 j->op = VFS_FAT32_OP_READDIR;
                 strncpy(j->path, path ? path : "", sizeof(j->path) - 1);
                 j->dir_index = dir_index;
                 j->dirent_out = dirent_out;
+                fat32_step_readdir_init(&j->walk, vfs_fat32_fs, j->path,
+                                        dir_index, dirent_out);
                 break;
         default:
                 vfs_fat32_job_free(j);

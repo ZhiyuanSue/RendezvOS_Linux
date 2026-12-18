@@ -282,6 +282,9 @@ typedef struct fat32_dir_iter {
         u32 file_size; /* ~0u for directories (cluster-chained) */
         u64 off; /* byte offset in directory stream */
         bool done;
+        u16 lfn_ucs[FAT32_ROFS_NAME_MAX];
+        u32 lfn_n;
+        bool have_lfn;
 } fat32_dir_iter_t;
 
 static void fat32_dir_iter_init(fat32_dir_iter_t *it, fat32_rofs_t *fs,
@@ -292,6 +295,9 @@ static void fat32_dir_iter_init(fat32_dir_iter_t *it, fat32_rofs_t *fs,
         it->file_size = ~0u;
         it->off = 0;
         it->done = false;
+        it->lfn_n = 0;
+        it->have_lfn = false;
+        memset(it->lfn_ucs, 0, sizeof(it->lfn_ucs));
 }
 
 static i64 fat32_dir_next_raw(fat32_dir_iter_t *it, u8 ent[FAT_DIR_ENT_SIZE])
@@ -330,10 +336,6 @@ typedef struct fat32_dirent_decoded {
 
 static i64 fat32_dir_next(fat32_dir_iter_t *it, fat32_dirent_decoded_t *out)
 {
-        u16 lfn_ucs[FAT32_ROFS_NAME_MAX];
-        u32 lfn_n = 0;
-        bool have_lfn = false;
-
         memset(out, 0, sizeof(*out));
 
         for (;;) {
@@ -356,10 +358,10 @@ static i64 fat32_dir_next(fat32_dir_iter_t *it, fat32_dirent_decoded_t *out)
                         u32 seq;
 
                         if (ord & 0x40) {
-                                lfn_n = 0;
-                                have_lfn = true;
+                                it->lfn_n = 0;
+                                it->have_lfn = true;
                         }
-                        if (!have_lfn)
+                        if (!it->have_lfn)
                                 continue;
                         fat32_lfn_slot(ent, slot, &sn);
                         seq = (u32)(ord & 0x1f);
@@ -373,28 +375,28 @@ static i64 fat32_dir_next(fat32_dir_iter_t *it, fat32_dirent_decoded_t *out)
 
                                 for (i = 0; i < sn; i++) {
                                         if (base + i < FAT32_ROFS_NAME_MAX)
-                                                lfn_ucs[base + i] = slot[i];
+                                                it->lfn_ucs[base + i] = slot[i];
                                 }
-                                if (base + sn > lfn_n)
-                                        lfn_n = base + sn;
+                                if (base + sn > it->lfn_n)
+                                        it->lfn_n = base + sn;
                         }
                         continue;
                 }
 
                 if (attr & FAT_ATTR_VOL) {
-                        have_lfn = false;
-                        lfn_n = 0;
+                        it->have_lfn = false;
+                        it->lfn_n = 0;
                         continue;
                 }
 
-                if (have_lfn && lfn_n > 0) {
-                        fat32_ucs_to_utf8(lfn_ucs, lfn_n, out->name,
+                if (it->have_lfn && it->lfn_n > 0) {
+                        fat32_ucs_to_utf8(it->lfn_ucs, it->lfn_n, out->name,
                                           sizeof(out->name));
                 } else {
                         fat32_short_name(ent, out->name, sizeof(out->name));
                 }
-                have_lfn = false;
-                lfn_n = 0;
+                it->have_lfn = false;
+                it->lfn_n = 0;
 
                 if (out->name[0] == '\0')
                         continue;
@@ -526,8 +528,8 @@ fat32_rofs_t *fat32_rofs_open(fat32_rofs_read_fn read, void *ctx)
         fs->sec_nr = ~0ull;
         fs->fat_entries = (fat_secs * bps) / 4u;
         /*
-         * Best-effort FAT mirror — nest+restart needs this so chain walks
-         * do not thrash the per-job window on every FAT sector. Caller must
+         * Best-effort FAT mirror — step FSM needs this so chain walks
+         * do not nest-read FAT sectors on every cluster hop. Caller must
          * supply a boot read path that does not race the blk leaf (direct
          * virtio before blk enters coop, or equivalent).
          */
@@ -731,5 +733,321 @@ i64 fat32_rofs_readdir(fat32_rofs_t *fs, const char *dirpath, u64 index,
                         return 0;
                 }
                 seen++;
+        }
+}
+
+enum {
+        FAT32_STEP_LOOKUP = 1,
+        FAT32_STEP_READ = 2,
+        FAT32_STEP_READDIR = 3,
+};
+
+enum {
+        FAT32_RD_LOOKUP = 0,
+        FAT32_RD_SCAN = 1,
+};
+
+static void fat32_step_clear_scan(fat32_step_t *s)
+{
+        s->dir_off = 0;
+        s->dir_done = false;
+        s->lfn_n = 0;
+        s->have_lfn = false;
+        memset(s->lfn_ucs, 0, sizeof(s->lfn_ucs));
+}
+
+static void fat32_step_load_iter(const fat32_step_t *s, fat32_dir_iter_t *it)
+{
+        fat32_dir_iter_init(it, s->fs, s->dir_clus);
+        it->off = s->dir_off;
+        it->done = s->dir_done;
+        it->lfn_n = s->lfn_n;
+        it->have_lfn = s->have_lfn;
+        memcpy(it->lfn_ucs, s->lfn_ucs, sizeof(it->lfn_ucs));
+}
+
+static void fat32_step_save_iter(fat32_step_t *s, const fat32_dir_iter_t *it)
+{
+        s->dir_off = it->off;
+        s->dir_done = it->done;
+        s->lfn_n = it->lfn_n;
+        s->have_lfn = it->have_lfn;
+        memcpy(s->lfn_ucs, it->lfn_ucs, sizeof(s->lfn_ucs));
+}
+
+static bool fat32_step_next_comp(fat32_step_t *s)
+{
+        const char *p = s->norm + s->path_off;
+        u64 i = 0;
+
+        while (*p == '/')
+                p++;
+        if (*p == '\0') {
+                s->path_off = (u32)(p - s->norm);
+                s->comp[0] = '\0';
+                s->have_comp = false;
+                return false;
+        }
+        while (*p && *p != '/' && i + 1 < sizeof(s->comp))
+                s->comp[i++] = *p++;
+        s->comp[i] = '\0';
+        while (*p == '/')
+                p++;
+        s->path_off = (u32)(p - s->norm);
+        s->have_comp = s->comp[0] != '\0';
+        return s->have_comp;
+}
+
+void fat32_step_lookup_init(fat32_step_t *s, fat32_rofs_t *fs, const char *path)
+{
+        memset(s, 0, sizeof(*s));
+        s->fs = fs;
+        s->kind = FAT32_STEP_LOOKUP;
+        vfs_path_normalize(path ? path : "", s->norm, sizeof(s->norm));
+        s->dir_clus = fs ? fs->root_clus : 0;
+        s->path_off = 0;
+}
+
+void fat32_step_read_init(fat32_step_t *s, fat32_rofs_t *fs,
+                          const fat32_rofs_stat_t *st, u64 offset, void *buf,
+                          u64 len)
+{
+        memset(s, 0, sizeof(*s));
+        s->fs = fs;
+        s->kind = FAT32_STEP_READ;
+        if (st)
+                s->st = *st;
+        s->file_off = offset;
+        s->dst = buf;
+        s->remain = len;
+        s->cur_clus = st ? st->first_cluster : 0;
+        s->skip = offset;
+        /* Clamp once. Resume must not re-clamp against a shrinking window. */
+        if (st && offset < st->size && s->remain > (u64)st->size - offset)
+                s->remain = (u64)st->size - offset;
+        else if (st && offset >= st->size)
+                s->remain = 0;
+}
+
+void fat32_step_readdir_init(fat32_step_t *s, fat32_rofs_t *fs,
+                             const char *dirpath, u64 index, vfs_dirent_t *out)
+{
+        memset(s, 0, sizeof(*s));
+        s->fs = fs;
+        s->kind = FAT32_STEP_READDIR;
+        vfs_path_normalize(dirpath ? dirpath : "", s->norm, sizeof(s->norm));
+        s->dir_clus = fs ? fs->root_clus : 0;
+        s->rd_index = index;
+        s->de_out = out;
+        s->rd_phase = FAT32_RD_LOOKUP;
+}
+
+static i64 fat32_step_lookup_run(fat32_step_t *s, fat32_rofs_stat_t *st_out)
+{
+        fat32_rofs_t *fs = s->fs;
+
+        if (!fs || !st_out)
+                return -LINUX_EINVAL;
+        if (vfs_path_is_root(s->norm)) {
+                st_out->first_cluster = fs->root_clus;
+                st_out->size = 0;
+                st_out->is_dir = true;
+                st_out->mode = FAT32_DIR_MODE;
+                return 0;
+        }
+
+        for (;;) {
+                fat32_dir_iter_t it;
+                fat32_dirent_decoded_t de;
+                i64 n;
+
+                if (!s->have_comp && !fat32_step_next_comp(s))
+                        return -LINUX_ENOENT;
+
+                fat32_step_load_iter(s, &it);
+                for (;;) {
+                        n = fat32_dir_next(&it, &de);
+                        if (n < 0) {
+                                fat32_step_save_iter(s, &it);
+                                return n;
+                        }
+                        if (n == 0) {
+                                fat32_step_save_iter(s, &it);
+                                return -LINUX_ENOENT;
+                        }
+                        if (!fat32_name_eq(de.name, s->comp))
+                                continue;
+
+                        s->st.first_cluster = de.first_cluster;
+                        s->st.size = de.size;
+                        s->st.is_dir = (de.attr & FAT_ATTR_DIR) != 0;
+                        s->st.mode = s->st.is_dir ? FAT32_DIR_MODE
+                                                  : FAT32_REG_MODE;
+                        s->have_comp = false;
+                        if (s->norm[s->path_off] != '\0') {
+                                if (!s->st.is_dir)
+                                        return -LINUX_ENOTDIR;
+                                if (s->st.first_cluster < 2)
+                                        return -LINUX_ENOENT;
+                                s->dir_clus = s->st.first_cluster;
+                                fat32_step_clear_scan(s);
+                                break;
+                        }
+                        *st_out = s->st;
+                        fat32_step_save_iter(s, &it);
+                        return 0;
+                }
+        }
+}
+
+static i64 fat32_step_read_run(fat32_step_t *s)
+{
+        fat32_rofs_t *fs = s->fs;
+        i64 err;
+
+        if (!fs || !s->dst)
+                return -LINUX_EINVAL;
+        if (s->st.is_dir)
+                return -LINUX_EISDIR;
+        if (s->st.first_cluster < 2 && s->st.size > 0)
+                return -LINUX_EIO;
+        if (s->st.size == 0 || s->st.first_cluster < 2)
+                return 0;
+        if (s->file_off >= s->st.size || s->remain == 0)
+                return 0;
+
+        while (s->cur_clus && !fat32_clus_eof(s->cur_clus)
+               && s->done < s->remain) {
+                u64 chunk;
+                u32 next;
+
+                /*
+                 * Skip full clusters before the window. Advance the FAT
+                 * cursor only after fat_get succeeds so EAGAIN can resume.
+                 */
+                if (s->skip >= fs->bpc) {
+                        err = fat32_fat_get(fs, s->cur_clus, &next);
+                        if (err < 0)
+                                return err;
+                        s->skip -= fs->bpc;
+                        s->cur_clus = next;
+                        continue;
+                }
+
+                err = fat32_read_cluster(fs, s->cur_clus);
+                if (err < 0)
+                        return err;
+                chunk = fs->bpc - s->skip;
+                if (chunk > s->remain - s->done)
+                        chunk = s->remain - s->done;
+                memcpy(s->dst + s->done, fs->clus_buf + s->skip, (size_t)chunk);
+                s->done += chunk;
+                s->skip = 0;
+                if (s->done >= s->remain)
+                        break;
+
+                err = fat32_fat_get(fs, s->cur_clus, &next);
+                if (err < 0)
+                        return err;
+                s->cur_clus = next;
+        }
+        return (i64)s->done;
+}
+
+static i64 fat32_step_readdir_run(fat32_step_t *s)
+{
+        vfs_dirent_t *out = s->de_out;
+        i64 n;
+
+        if (!s->fs || !out)
+                return -LINUX_EINVAL;
+
+        if (s->rd_phase == FAT32_RD_LOOKUP) {
+                fat32_step_t look;
+                fat32_rofs_stat_t st;
+                i64 lr;
+
+                fat32_step_lookup_init(&look, s->fs, s->norm);
+                /* Reuse this step's scan cursor while looking up the dir. */
+                look.dir_clus = s->dir_clus;
+                look.path_off = s->path_off;
+                look.have_comp = s->have_comp;
+                memcpy(look.comp, s->comp, sizeof(look.comp));
+                look.dir_off = s->dir_off;
+                look.dir_done = s->dir_done;
+                look.lfn_n = s->lfn_n;
+                look.have_lfn = s->have_lfn;
+                memcpy(look.lfn_ucs, s->lfn_ucs, sizeof(look.lfn_ucs));
+                memcpy(look.norm, s->norm, sizeof(look.norm));
+
+                lr = fat32_step_lookup_run(&look, &st);
+                s->dir_clus = look.dir_clus;
+                s->path_off = look.path_off;
+                s->have_comp = look.have_comp;
+                memcpy(s->comp, look.comp, sizeof(s->comp));
+                s->dir_off = look.dir_off;
+                s->dir_done = look.dir_done;
+                s->lfn_n = look.lfn_n;
+                s->have_lfn = look.have_lfn;
+                memcpy(s->lfn_ucs, look.lfn_ucs, sizeof(s->lfn_ucs));
+                if (lr < 0)
+                        return lr;
+                if (!st.is_dir)
+                        return -LINUX_ENOTDIR;
+                s->st = st;
+                s->rd_phase = FAT32_RD_SCAN;
+                s->dir_clus = st.first_cluster;
+                fat32_step_clear_scan(s);
+                s->seen = 0;
+        }
+
+        if (s->rd_index == 0) {
+                memset(out, 0, sizeof(*out));
+                strncpy(out->name, ".", sizeof(out->name) - 1);
+                out->d_type = VFS_DT_DIR;
+                return 0;
+        }
+        if (s->rd_index == 1) {
+                memset(out, 0, sizeof(*out));
+                strncpy(out->name, "..", sizeof(out->name) - 1);
+                out->d_type = VFS_DT_DIR;
+                return 0;
+        }
+
+        for (;;) {
+                fat32_dir_iter_t it;
+                fat32_dirent_decoded_t de;
+
+                fat32_step_load_iter(s, &it);
+                n = fat32_dir_next(&it, &de);
+                fat32_step_save_iter(s, &it);
+                if (n < 0)
+                        return n;
+                if (n == 0)
+                        return 1;
+                if (s->seen + 2 == s->rd_index) {
+                        memset(out, 0, sizeof(*out));
+                        strncpy(out->name, de.name, sizeof(out->name) - 1);
+                        out->d_type = (de.attr & FAT_ATTR_DIR) ? VFS_DT_DIR
+                                                               : VFS_DT_REG;
+                        return 0;
+                }
+                s->seen++;
+        }
+}
+
+i64 fat32_step_run(fat32_step_t *s, fat32_rofs_stat_t *st_out)
+{
+        if (!s || !s->fs)
+                return -LINUX_EINVAL;
+        switch (s->kind) {
+        case FAT32_STEP_LOOKUP:
+                return fat32_step_lookup_run(s, st_out);
+        case FAT32_STEP_READ:
+                return fat32_step_read_run(s);
+        case FAT32_STEP_READDIR:
+                return fat32_step_readdir_run(s);
+        default:
+                return -LINUX_EINVAL;
         }
 }

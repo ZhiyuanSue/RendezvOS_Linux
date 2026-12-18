@@ -3,7 +3,7 @@
 在 **方案 A（混合内核）** 下，以 [`linux_layer/`](../../linux_layer/) / [`servers/`](../../servers/) 实现 Linux 语义；**不侵入 [`core/`](../../core/)**。
 
 **Core 用法：** 只查 [`core/docs/v0.1/full/`](../../core/docs/v0.1/full/README.md)。  
-**Core 钉扎：** submodule tag **`v0.1.0`**（其上小修见 `doc/ai/DECISIONS.md` / core evolution）。改 core 须提案。  
+**Core 钉扎：** 父仓 HEAD gitlink 仍是 `e7cdc09`；工作区 `core` 为 tag **`v0.1.2`**（`e4dbda9`）。其上小修见 `doc/ai/DECISIONS.md` / core evolution。改 core 须提案。钉扎合入由维护者提交。  
 **仓库总入口：** [`doc/README.md`](../README.md)
 
 ---
@@ -127,4 +127,4 @@
 
 1. 虚存：Radix 真源（`MM_AND_COW.md`）。  
 2. 热路径能直调 core 则直调；全局序列化才用 server。  
-3. 盘主线：见 `NEXT_PLAN` / `DISK_FAT32_PLAN`（设备已通；真 leaf → FAT → 测例外置）。
+3. 盘主线：见 `NEXT_PLAN` / `DISK_FAT32_PLAN`（D0–D3 + FAT 步进 FSM；测例外置 `/disk`）。

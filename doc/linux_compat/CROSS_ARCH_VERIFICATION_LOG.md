@@ -3,7 +3,24 @@
 > **Purpose**: Record **paired** x86_64 / aarch64 runs after proc/signal/wait milestones.
 > Harness PASS alone is insufficient — compare **stdout structure** and kernel-side noise.
 
-**Last updated**: 2026-12-16（blk/fat/vfs FSM 迁入 · **x86_64 + aarch64**）
+**Last updated**: 2026-12-18（FAT 步进 FSM · **x86_64 + aarch64**）
+
+---
+
+## 2026-12-18 — FAT 步进 FSM + `/disk` gate 复跑
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`** | **`pass=53 fail=0`** |
+| `SERVER_UT=1` | **`ALL PASS`** `pass=74 fail=0 skip=6` | 同左 |
+| CMDLINE | `sh /disk/tests/run_all.sh`（默认镜像，测例未链入） | 同左 |
+| Rootfs | cpio=busybox `/`；测例 ELF 在 FAT `disk.img` → `/disk/tests` | 同左 |
+| SMP | 4 | 4 |
+| Shutdown | clean `KERNEL: System halted.` | 同左 |
+
+**compat**: FAT 解析改为 `fat32_step_t` 可恢复步进 + per-job 单簇窗口；BLK_DONE 后续跑游标，不再 restart。`SERVER_UT=1` 覆盖 FAT 入站 opcode（LOOKUP/READ/WRITE/TRUNC/FLUSH/READDIR/BLK_DONE）。默认 `SERVER_UT=0` 不链 `servers/*/tests`。
 
 ---
 

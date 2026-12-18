@@ -3,6 +3,8 @@
 中间层叶子（`vfs_fat32`）：VFS → FAT → blk。遵守 [`FSM_SERVER.md`](FSM_SERVER.md)。  
 **数据线程**不阻塞等 blk；blk 完成以 **inbox 消息**（nest 回复）推进。
 
+解析路径是 **可恢复步进**（`fat32_step_t`）：缺簇返回后 **不** 重跑整次 LOOKUP/READ/READDIR。
+
 ---
 
 ## 1. 线程与端口
@@ -29,7 +31,7 @@ Boot（进入 data loop 前，一次性）：
 | 状态 | 含义 |
 |------|------|
 | `FAT_ST_IDLE` | 无此 job（仅队列空时全局 idle） |
-| `FAT_ST_OP_PROG` | 正在跑 `fat32_rofs_*`（窗口命中路径） |
+| `FAT_ST_OP_PROG` | 正在跑 `fat32_step_run`（单簇窗口命中则继续步进） |
 | `FAT_ST_WAIT_BLK_SEND` | 已组好 nest 请求，`try_send` 未完成（AGAIN） |
 | `FAT_ST_WAIT_BLK` | 请求已送出，等 `FAT_MSG_BLK_DONE` / nest resp |
 | `FAT_ST_REPLY` | 即将回复 caller（瞬态） |
@@ -47,14 +49,17 @@ Boot（进入 data loop 前，一次性）：
 |--------|------|------|------|------|
 | +0 | `FAT_MSG_LOOKUP` | VFS → FAT | `spt` | 路径查找 |
 | +1 | `FAT_MSG_READ` | VFS → FAT | `pqqpt` | 读文件 |
-| +5 | `FAT_MSG_READDIR` | VFS → FAT | `sqpt` | 读目录 |
+| +2 | `FAT_MSG_WRITE` | VFS → FAT | 各 fmt | `EROFS` |
+| +3 | `FAT_MSG_TRUNC` | VFS → FAT | 各 fmt | `EROFS` |
 | +4 | `FAT_MSG_FLUSH` | VFS → FAT | `pt` | no-op 0 |
-| 其它 backend opc | — | VFS → FAT | 各 fmt | `EROFS` / `EINVAL` 等 |
+| +5 | `FAT_MSG_READDIR` | VFS → FAT | `sqpt` | 读目录 |
 | `0xFFFD` | nest resp（= `FAT_MSG_BLK_DONE`） | blk → FAT | `qq` cookie,result | blk I/O 完成 |
 
 出站 → blk：`BLK_MSG_READ` / `pqqp` + nest token `@n<cookie>`（与 [`BLKDEV_FSM.md`](BLKDEV_FSM.md) 一致）。
 
 出站 → caller：nest transfer 或具名 reply，`i64` 结果。
+
+入站全量消息测例：`servers/fat32/tests/test_msgs.c`，仅 `SERVER_UT=1` 编入镜像。
 
 ---
 
@@ -64,9 +69,9 @@ Boot（进入 data loop 前，一次性）：
          LOOKUP/READ/READDIR
                   │
                   ▼
-            FAT_ST_OP_PROG
+            FAT_ST_OP_PROG   ← fat32_step_run（从 job 游标续跑）
              │         │
-     窗口命中完成        缺页 miss
+     窗口命中完成        缺簇 miss
              │         │
              ▼         ▼
         FAT_ST_REPLY   nest READ → WAIT_BLK_SEND ──try_ok──► WAIT_BLK
@@ -80,15 +85,20 @@ Boot（进入 data loop 前，一次性）：
             IDLE（释放 job）
 ```
 
+BLK_DONE 之后 **resume 同一 `fat32_step_t`**，禁止把 parser 倒回路径起点。
+
 ---
 
 ## 5. Job 上下文
 
 - caller reply（port 名或 `@n`）
 - op、path/ino、offset/len/buf、dirent
-- cluster 窗口 `wins[]` / scratch / `blk_off`/`blk_len`/`fill_slot`
+- 单簇窗口：`scratch` / `clus_off` / `clus_len` / `blk_off` / `blk_len`
+- 解析游标：`fat32_step_t walk`（path 分量、目录 off、LFN、文件簇/skip/done）
 - nest：`cookie` + send 排队标志
 - `state`
+
+FAT 链跳转走 boot 时装入的 `fat_cache`，运行期 nest 只填数据/目录簇。
 
 ---
 
@@ -98,3 +108,4 @@ Boot（进入 data loop 前，一次性）：
 - [x] 等 blk = `WAIT_BLK*` + nest resp inbox  
 - [x] 删除 `ipc_rpc_coop_server_loop` 路径  
 - [x] 单 nest send 串行（`send_owner`）  
+- [x] 显式步进 FSM；单簇窗口；缺簇后续跑游标  

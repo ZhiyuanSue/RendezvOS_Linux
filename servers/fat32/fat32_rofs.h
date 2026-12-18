@@ -51,6 +51,48 @@ i64 fat32_rofs_readdir(fat32_rofs_t *fs, const char *dirpath, u64 index,
 
 void fat32_rofs_set_read(fat32_rofs_t *fs, fat32_rofs_read_fn read, void *ctx);
 
+/*
+ * Resumable parser cursor. The leaf owns one per job. On -EAGAIN the
+ * cursor is unchanged except for I/O miss; after the missing cluster is
+ * filled, call fat32_step_run again. Do not restart lookup/read/readdir.
+ */
+typedef struct fat32_step {
+        fat32_rofs_t *fs;
+        u32 kind; /* 1 lookup, 2 read, 3 readdir */
+        char norm[VFS_PATH_MAX];
+        u32 path_off;
+        u32 dir_clus;
+        char comp[FAT32_ROFS_NAME_MAX + 1];
+        bool have_comp;
+
+        u64 dir_off;
+        bool dir_done;
+        u16 lfn_ucs[FAT32_ROFS_NAME_MAX];
+        u32 lfn_n;
+        bool have_lfn;
+
+        fat32_rofs_stat_t st;
+        u64 file_off;
+        u64 remain;
+        u64 done;
+        u8 *dst;
+        u32 cur_clus;
+        u64 skip;
+
+        u64 rd_index;
+        u64 seen;
+        vfs_dirent_t *de_out;
+        u32 rd_phase; /* 0 lookup dir, 1 scan */
+} fat32_step_t;
+
+void fat32_step_lookup_init(fat32_step_t *s, fat32_rofs_t *fs, const char *path);
+void fat32_step_read_init(fat32_step_t *s, fat32_rofs_t *fs,
+                          const fat32_rofs_stat_t *st, u64 offset, void *buf,
+                          u64 len);
+void fat32_step_readdir_init(fat32_step_t *s, fat32_rofs_t *fs,
+                             const char *dirpath, u64 index, vfs_dirent_t *out);
+i64 fat32_step_run(fat32_step_t *s, fat32_rofs_stat_t *st_out);
+
 /* Geometry / FAT cache — for leaf coop nest I/O. */
 u32 fat32_rofs_bps(const fat32_rofs_t *fs);
 u32 fat32_rofs_bpc(const fat32_rofs_t *fs);

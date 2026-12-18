@@ -9,7 +9,7 @@ Format: Context / Decision / Consequences.
 
 - Context: `servers/fs/` mashed VFS + all leaves; UT lived in a parallel `ut/<module>/` tree.
 - Decision: Production + tests co-located: `servers/{vfs,blkdev,fat32,cpio,ramfs,clean}/` with `tests/test_msgs.c`. Shared harness stays in `servers/ut/`. Makefile `-I` each module dir so `#include "vfs_backend.h"` keeps working. `make SERVER_UT=1 run` → boot mounts, `servers_ut_run_all()`, poweroff. Forge via `*_ut_inject` (same inbox as ISR/nest).
-- Consequences: Wildcard `servers/*/*.c` + `servers/*/tests/*.c`. Opcode inventory: `servers/ut/coverage.h`.
+- Consequences: Production wildcard `servers/*/*.c`. `servers/*/tests/*.c` linked only when `SERVER_UT=1`; otherwise `servers/ut/stubs.c`. Opcode inventory: `servers/ut/coverage.h`.
 
 ---
 
@@ -32,9 +32,15 @@ Format: Context / Decision / Consequences.
 - Context: Disk hang class ≈ unreachable IPC. First wrong fix: drop leaf→leaf and call `vfs_blkdev_*` in-process under `cas_lock`, then `busy+schedule` — a homemade mutex. That contradicts core **`04-00` §1.1** and **`06-03`**. Compat RPC is **stateless coop**: `nested_call` / try_send, state on job/`@n`, reply = next inbox message (`IPC_RPC_FRAMEWORK.md`, `vfs_coop*`).
 - **Wrong paths:** (1) FAT blocking `vfs_backend_ipc_call` blk under VFS nest; (2) in-process `vfs_blkdev_*` + cas/busy; (3) sync `read_fn` blocking in leaf handler.
 - **Decision:** **VFS → nest → FAT → nest → Blk leaf → virtio**. Blk owns device. FAT serve: `ipc_rpc_coop_nested_call` + PARKED + resume. Nest reply peer via `ipc_rpc_nest_peer_lookup` (not hardcode VFS). Boot open may blocking-IPC once. Delete `vfs_blkdev.h`.
-- **Review notes (same day):** Job disk window must be per-cookie (not global); nest/`set_result` reply rules must match leaf adapt / `vfs_coop_finish`; nest-peer table short `cas_lock` only. Restarting sync `fat32_rofs_*` after each cluster fill is a temporary shape — prefer explicit FSM later; must not reintroduce device mutexes.
-- **Review notes (misuse fixes):** (1) Never fall back nest reply to `vfs_server_thread_get` — leaf→leaf misdelivery wedges the real waiter. (2) `nested_call` soft `AGAIN` without `NESTED_*` must **not** set `waiting_blk` / PARKED as if nested (mirror `vfs_coop_issue_nested`). (3) Outer job with `@n` reply_port must finish via nest transfer, never `set_result` (poll would drop as “client gone”). (4) Restart+single-cluster window livelocks on multi-cluster dirs — per-job multi-slot window required until explicit FAT FSM.
+- **Review notes (same day):** Job disk window must be per-cookie (not global); nest/`set_result` reply rules must match leaf adapt / `vfs_coop_finish`; nest-peer table short `cas_lock` only. Restarting sync `fat32_rofs_*` after each cluster fill was a temporary shape. **2026-12-18:** replaced by resumable `fat32_step_t` + one-cluster window. Must not reintroduce device mutexes.
+- **Review notes (misuse fixes):** (1) Never fall back nest reply to `vfs_server_thread_get` — leaf→leaf misdelivery wedges the real waiter. (2) `nested_call` soft `AGAIN` without `NESTED_*` must **not** set `waiting_blk` / PARKED as if nested (mirror `vfs_coop_issue_nested`). (3) Outer job with `@n` reply_port must finish via nest transfer, never `set_result` (poll would drop as “client gone”). (4) Restart+single-cluster window livelocks on multi-cluster dirs. Multi-slot window was the interim fix; 2026-12-18 step FSM makes one-cluster resume legal.
 - Consequences: See [`DISK_FAT32_PLAN.md`](../linux_compat/DISK_FAT32_PLAN.md) §0.1.
+
+## 2026-12-18 | FAT parser is a resumable step FSM
+
+- Context: FAT leaf already waited on blk via `ipc_fsm_*`, but LOOKUP/READ/READDIR still restarted sync `fat32_rofs_*` after each nest fill and needed a multi-slot cluster window to avoid A/B livelock.
+- Decision: Keep one cluster buffer per job. Persist parser cursor in `fat32_step_t`. On `-EAGAIN`, save the cursor, nest-read the missing cluster, then `fat32_step_run` again. Do not restart the walk. FAT hops use the boot `fat_cache`.
+- Consequences: [`FAT32_FSM.md`](../linux_compat/protocols/FAT32_FSM.md). Single-cluster window is valid only with resume; restart+one-cluster remains a banned shape.
 
 ---
 

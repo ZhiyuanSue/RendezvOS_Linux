@@ -44,6 +44,6 @@ make ARCH=x86_64 SERVER_UT=1 run
 # 串口：[server_ut] ALL PASS
 ```
 
-`SERVER_UT=1` → `-DLINUX_COMPAT_SERVER_UT=1`：挂盘后跑 `servers_ut_run_all()`，再 poweroff（不 exec `/init`）。默认 smoke 不跑 UT。
+`SERVER_UT=1` → `-DLINUX_COMPAT_SERVER_UT=1`：链入 `servers/*/tests`，挂盘后跑 `servers_ut_run_all()`，再 poweroff（不 exec `/init`）。默认 `SERVER_UT=0`：不链测试源，`servers/ut/stubs.c` 提供空 suite，smoke 不跑 UT。
 
 纪律：伪造下级回复走同一 inbox（`*_ut_inject` / nest），禁止直接调内部 finish。

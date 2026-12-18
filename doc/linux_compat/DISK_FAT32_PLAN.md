@@ -1,7 +1,7 @@
 # 磁盘镜像 + FAT32 + 测例外置
 
 > **Purpose**: 盘/virtio/FAT 主线的**方案真源**（分层、阶段、缺口）。  
-> **Status**: 2026-12-16 — **D0–D3 ✅** + **blk/fat/vfs `ipc_fsm_*`**；测例在 **`disk.img` → `/disk/tests`**。  
+> **Status**: 2026-12-18 — **D0–D3 ✅** + **blk/fat/vfs `ipc_fsm_*`** + **FAT 步进 FSM**；测例在 **`disk.img` → `/disk/tests`**。  
 > **入口**：[`NEXT_PLAN.md`](NEXT_PLAN.md)；[`PROGRESS.md`](PROGRESS.md)；协议 [`FAT32_FSM.md`](protocols/FAT32_FSM.md)。  
 > **ADR**：[`doc/ai/DECISIONS.md`](../ai/DECISIONS.md) FSM Server 强制 + 2026-12-15 nest 纠偏。
 
@@ -41,14 +41,14 @@
 | **Blk leaf = 设备临界区** | 他人只发 IPC；**不要**再加 cas_lock / busy / 同址 mutex。 |
 | **FAT→blk 只 nest，不阻塞会合** | 禁止 `vfs_backend_ipc_call` 堵在 FAT handler 里；用 `ipc_rpc_coop_nested_call` + `PARKED` + resume。 |
 | **禁止 FAT→virtio 直调** | 换块后端只改 blk leaf。 |
-| **FAT 解析** | 现态：sync `fat32_rofs_*` + **per-job 多槽窗口**（nest 填槽、restart 重跑）。显式步进 FSM 仍是演进项。 |
+| **FAT 解析** | **`fat32_step_t` 可恢复步进** + per-job **单簇窗口**。缺簇 nest 填槽后从游标续跑，禁止整次 restart。 |
 
 **已作废（歪底座，勿再往上长）**
 
 1. `VFS nest → FAT → 阻塞 IPC → blk`  
 2. `FAT → vfs_blkdev_read` 同址 + `cas_lock` / `busy+schedule`  
 3. 把「等盘」藏进同步 `read_fn` callback  
-4. 单簇窗口 + 整次 restart（多簇目录 A/B 振荡 livelock）
+4. 单簇窗口 + 整次 restart（多簇目录 A/B 振荡 livelock）。步进 FSM 下单簇窗口合法。
 
 **调试启发式**：卡死优先查「等不到的 IPC / 错误的阻塞会合」；其次查「自旋锁跨 schedule」；再查「窗口/restart 是否 livelock」。
 
@@ -60,9 +60,9 @@
 |------|----|
 | **删** | `servers/fs/vfs_blkdev.h`；同址 API；busy/cas |
 | **收回** | `vfs_backend_blkdev.c` 仅 IPC leaf（handler 内可等 virtio） |
-| **重写** | `vfs_backend_fat32.c`：boot 可阻塞 IPC open；serve = coop nest→blk + **多槽窗口** |
+| **重写** | `vfs_backend_fat32.c`：boot 可阻塞 IPC open；serve = coop nest→blk + **步进 FSM + 单簇窗口** |
 | **配套** | `ipc_rpc_nest_peer_lookup`：leaf→leaf nest 回复到真正 nest 发起线程（勿写死 VFS）；`@n` 外层勿 `set_result` |
-| **保留** | virtio、`disk.img`、FAT 解析；`fat32_rofs` sync API + window `read_fn` |
+| **保留** | virtio、`disk.img`、FAT 解析；`fat32_step_*` + window `read_fn`（旧 sync API 仍可供对照） |
 
 **原则**：歪了就拆干净再长，不在 `vfs_blkdev_*` 上打补丁。
 
@@ -74,8 +74,8 @@
 |------|------|------|
 | **D0** | `DISK_IMG` + QEMU 挂盘 | ✅ |
 | **D1a–c / D1′** | virtio + Blk leaf→真盘 | ✅ |
-| **D2** | FAT RO + mount `/disk` + nest→blk | ✅（coop nest + 多槽窗口） |
-| **D3** | 测例外置、`run_all` 从盘 | ✅（cpio 无 `/tests`；盘上 **53/53** aarch64） |
+| **D2** | FAT RO + mount `/disk` + nest→blk | ✅（coop nest + 步进 FSM + 单簇窗口） |
+| **D3** | 测例外置、`run_all` 从盘 | ✅（cpio 无 `/tests`；盘上 **53/53** x86_64 + aarch64，2026-12-18） |
 
 ### 1.1 virtio（不变）
 
@@ -88,23 +88,24 @@
 | 盘上 `run_all` 易卡 | FAT 阻塞 IPC→blk | FAT coop nest→blk |
 | `brk` 后卡 `ch2b_exit` | cas_lock 跨 virtio `recv_msg` | 不要锁；设备只在 blk leaf |
 | busy 后能过 mmap | 自制 mutex「碰巧」让出 | **仍废弃**；按 nest FSM |
-| Boot 后无测例输出 | 单簇窗口 + LOOKUP restart | per-job 多槽窗口（或步进 FSM） |
+| Boot 后无测例输出 | 单簇窗口 + LOOKUP restart | 步进 FSM + 单簇窗口（曾用多槽窗口过渡） |
 
 ### 1.3 验证证据
 
 | 架构 | 命令 | 结果 |
 |------|------|------|
-| aarch64 | `make ARCH=aarch64 run`（默认 `/disk` `run_all`） | **`pass=53 fail=0`**，halt |
-| x86_64 | 盘上全量 | 待补跑 |
+| aarch64 | `make ARCH=aarch64 run`（默认 `/disk` `run_all`） | **`pass=53 fail=0`**，halt（2026-12-18） |
+| x86_64 | `make ARCH=x86_64 run`（默认 `/disk` `run_all`） | **`pass=53 fail=0`**，halt（2026-12-18） |
+| 两架构 | `make ARCH=… SERVER_UT=1 run` | **`ALL PASS`** `pass=74 fail=0 skip=6` |
 
 ---
 
 ## 2. 下一步（有序）
 
 1. ~~文档纠偏 / 拆歪底座 / FAT nest~~ — **完成**。  
-2. **x86_64** 盘上 `run_all` gate。  
-3. **FAT 显式步进 FSM**（替代 restart + 多槽窗口，可选）。  
-4. 后置：nest 性能、其它块后端、swap、virtio-net。
+2. ~~**x86_64** 盘上 `run_all` gate~~ — **完成**（2026-12-15 起已有记录；2026-12-18 步进 FSM 后复跑）。  
+3. ~~**FAT 显式步进 FSM**~~ — **完成**。  
+4. 后置：FAT 可写、nest 性能、其它块后端、swap、virtio-net。
 
 ---
 
@@ -138,6 +139,7 @@
 
 ## 5. 变更记录
 
+- 2026-12-18：**FAT 步进 FSM** — 可恢复游标 + 单簇窗口；两架构 `run_all` 53/53；`SERVER_UT` 全 opcode。  
 - 2026-12-15：**D2/D3 ✅** — nest FSM + 多槽窗口；aarch64 盘上 53/53。  
 - 2026-12-15：**纠偏** — 废弃同址/cas/busy；权威分层 = coop nest FSM；§0.2 清理范围。  
 - 2026-12-15：曾误写 cas_lock/busy 互斥与同址 API（已作废）。  

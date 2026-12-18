@@ -21,7 +21,7 @@
 | **Phase 3** | ⚠️ 够用有债 | 程序执行 | execve（VFS ELF + argv/auxv；envp/de_thread/shebang 仍缺） |
 | **Phase 3.5** | ✅ **完成** | 时间 | gettimeofday, nanosleep, times(stub), clock_gettime, uname |
 | **Phase 4** | ✅ **busybox 基线** | 文件系统 | open/read/…、pipe、mount、目录类、VFS cd+leaf RPC |
-| **Phase 5** | 🔧 **进行中** | M3 + 存储 | futex ✅；盘 **D0–D3 ✅**（[`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)）；M3 其它仍开 |
+| **Phase 5** | 🔧 **进行中** | M3 + 存储 | futex ✅；盘 **D0–D3 ✅** + FAT 步进 FSM（[`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)）；M3 其它仍开 |
 
 ## 目标和策略
 

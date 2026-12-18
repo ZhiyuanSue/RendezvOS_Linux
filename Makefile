@@ -47,11 +47,14 @@ endif
 
 ROOT_COMPAT_ARCHS := x86_64 aarch64
 ifneq ($(filter $(ARCH),$(ROOT_COMPAT_ARCHS)),)
-# servers/<module>/*.c (incl. ut harness) + servers/<module>/tests/*.c
+# servers/<module>/*.c (incl. ut harness). Message suites live in
+# servers/<module>/tests and are linked only for SERVER_UT=1.
 ROOT_SOURCES := $(wildcard $(ROOT_DIR)/linux_layer/*/*.c) \
 	$(wildcard $(ROOT_DIR)/linux_layer/*/*/*.c) \
-	$(wildcard $(ROOT_DIR)/servers/*/*.c) \
-	$(wildcard $(ROOT_DIR)/servers/*/tests/*.c)
+	$(wildcard $(ROOT_DIR)/servers/*/*.c)
+ifeq ($(SERVER_UT),1)
+ROOT_SOURCES += $(wildcard $(ROOT_DIR)/servers/*/tests/*.c)
+endif
 else
 ROOT_SOURCES :=
 endif
@@ -74,11 +77,14 @@ ROOT_COMMON_CFLAGS += -I $(ROOT_DIR)/servers/vfs \
 	-I $(ROOT_DIR)/servers/ramfs \
 	-I $(ROOT_DIR)/servers/ut
 
-# Server message unit tests. When 1: boot runs suites then poweroff (no /init).
+# Server message unit tests. When 1: link servers/*/tests, boot runs suites
+# then poweroff (no /init). Default 0: tests stay in tree, not in the image.
 SERVER_UT ?= 0
 ifeq ($(SERVER_UT),1)
 ROOT_COMMON_CFLAGS += -DLINUX_COMPAT_SERVER_UT=1
 endif
+# Rebuild root objects when SERVER_UT toggles (CFLAGS are not make deps).
+ROOT_UT_STAMP := $(ROOT_BUILD_DIR)/.server_ut_$(SERVER_UT)
 
 # FAT32 test disk (virtio-blk). Built from build/disk_root/ by `make disk`.
 DISK_IMG ?= $(ROOT_BUILD_DIR)/disk.img
@@ -212,7 +218,11 @@ mrproper:
 	@-rm -rf $(ROOT_BUILD_DIR)
 	@-rm -rf $(CACHE_DIR)
 
-$(ROOT_OBJ_DIR)/%.o: $(ROOT_DIR)/%.c
+$(ROOT_UT_STAMP): | root_dirs
+	@rm -f $(ROOT_BUILD_DIR)/.server_ut_*
+	@touch $@
+
+$(ROOT_OBJ_DIR)/%.o: $(ROOT_DIR)/%.c $(ROOT_UT_STAMP)
 	@mkdir -p $(dir $@)
 	@echo "CC	" $@
 	@$(CC) $(CFLAGS) $(ROOT_COMMON_CFLAGS) $(ROOT_EXTRA_CFLAGS) \

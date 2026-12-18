@@ -193,6 +193,15 @@ If a change breaks or modifies an invariant, update this file in the same commit
   / `linux_proc_reap`) keys off `thread_number==0` after `fini` detach, not
   off `del_vspace` completing.
 
+## EBR per-CPU retire table
+
+- The retire table is **per-CPU and lockless**. Same-CPU IRQ handlers may call `ebr_retire_ref` / `ebr_try_reclaim` (interrupt-side IPC). A reclaim that can be interrupted on the same CPU can `free_func` the same `Message_t` twice; `_k_free` then rejects `allocator_id == -1`. Mechanism and the observed reject: `core/docs/v0.1/full/03-任务与调度/03-04-EBR与线程资源回收.md` §6.2–§6.4.
+- Slot occupy and each reclaim candidate from claim through `free_func` must run with local IRQs saved/restored. Empty-slot scan may stay IRQ-on; recheck `used` after save. `used` is IRQ-visible and must be read as volatile.
+- Reclaim must compute `safe_epoch` immediately before freeing a slot. A snapshot from the start of a long scan can be stale-high after another CPU enters.
+- Nested save/restore must preserve the caller's IRQ state. Do not `sti`/`enable` unconditionally.
+- Outermost `ebr_enter` must publish `local_epoch` then `active` before a same-CPU IRQ can nest another enter. Outermost `ebr_exit` must clear `active` before IRQs can nest a new enter. `ebr_try_reclaim` stays outside the exit IRQ section.
+- Cross-CPU EBR state (`global_epoch`, `active_flag`, `local_epoch`, init) stays atomic. Per-CPU stats and the reclaim `retired_count` hint may be plain; stale debug reads are acceptable.
+
 ## Maintenance Rule
 
 - Any bug that reveals a missing invariant here must add a new bullet in the same fix commit.

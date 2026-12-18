@@ -716,8 +716,9 @@ When a new bug pattern appears during review/debug:
   - Symptom: LOOKUP nests alternate two cluster offsets forever; never completes.
   - Cause: sync `fat32_rofs_*` restarted after each nest; single window replaces
     the previous cluster, so dirs spanning 2+ clusters never stay fully cached.
-  - Fix: per-job multi-slot cluster window (`VFS_FAT32_WIN_SLOTS`) until stepped FSM.
-  - Checklist: §5 + DECISIONS 2026-12-15 review note (4).
+  - Fix (then): per-job multi-slot cluster window. **2026-12-18:** resumable
+    `fat32_step_t` + one-cluster window; do not restart the walk after nest fill.
+  - Checklist: §5 + DECISIONS 2026-12-18 FAT step FSM.
 
 - 2026-12-15: **Page-cache ensure must not sync-fill FAT/backends:**
   - Symptom: aarch64 `/disk` `run_all` intermittent stall near dup2/execve/getpid
@@ -805,10 +806,34 @@ When a new bug pattern appears during review/debug:
     `free_message_ref_real` (linux_boot / idle_thread). Same class as
     pointer-shaped id before poison (header addr in id field after
     freelist corruption).
-  - Cause: `Message_t` freed twice via `free_message_ref` / EBR (upper
-    IPC still open).
+  - Cause: `Message_t` freed twice on the EBR reclaim path. Root IRQ
+    reentry is the next Pattern Log entry; poison is the detector.
   - Fix (allocator): keep original `i64 allocator_id` layout. On `_k_free`
     claim, set `allocator_id = -1` before local/cross-CPU dispatch;
     restore on alloc. Consecutive double-free hits `id < 0` and rejects.
     Does not catch post-realloc stale free (upper-layer still open).
   - Checklist: §0 validate before per-CPU index + §5 lifecycle.
+
+- 2026-12-18: **per-CPU EBR retire table is not IRQ-safe:**
+  - Symptom: x86/aarch64 `run_all` intermittent `kfree: reject` `id=-1` on
+    `Message_t` after EBR reclaim (`free_message_ref_real`). Whole-reclaim
+    IRQ-off: 100/100 clean; IRQ-on: 16/50 hits. Claim-only IRQ-off still
+    hit; `free_func`-only IRQ-off still hit; per-slot claim-through-free
+    IRQ-off: 30/30 clean.
+  - Cause: syscall/kernel paths run with IRQs on. Same-CPU IRQ (timer IPC
+    is the densest current source; later interrupt-side IPC has the same
+    shape) re-enters the lockless per-CPU retire table during reclaim or
+    occupy, so the same retired node can be `free_func`'d twice.
+  - Fix: `arch_irq_local_save/restore` around outermost enter/exit
+    publish, retire occupy, and each reclaim candidate from recheck
+    through `free_func`. Empty-slot scan stays IRQ-on. Nested restore
+    must keep the caller's IRQ state.
+  - Checklist: §2 per-CPU ownership / IRQ reentry + Pattern Log.
+
+- 2026-12-18: **FAT step FSM must resume, not restart; UT stays out of default image:**
+  - Symptom risk: after nest fill, restarting LOOKUP/READ from path start with a
+    one-cluster window recreates the 2026-12-15 A/B livelock.
+  - Cause: parser locals discarded across `WAIT_BLK`.
+  - Fix: persist `fat32_step_t` on the job; resume `fat32_step_run`. Full inbound
+    opcode UT lives in `servers/fat32/tests` and is linked only for `SERVER_UT=1`.
+  - Checklist: §5 lifecycle of job cursor + DECISIONS 2026-12-18.

@@ -61,8 +61,8 @@ linux_layer/
 
 servers/                       # 按模块：vfs / blkdev / fat32 / cpio / ramfs / clean
 ├── README.md                  # 模块地图 + SERVER_UT
-├── <module>/                  # 生产 + tests/test_msgs.c
-└── ut/                        # 测例 harness / runner / coverage
+├── <module>/                  # 生产 + tests/test_msgs.c（仅 SERVER_UT=1 链入）
+└── ut/                        # 测例 harness / runner / coverage / stubs
 
 rootfs/                        # initramfs 源树（见 ROOTFS.md）
 script/rootfs/                 # build_cpio / build_busybox / boot_smoke.sh
