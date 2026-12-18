@@ -33,7 +33,7 @@
 | `vfs_page_cache.c` | 中端 | cpio 读 cache（kmalloc；→ page_slice） |
 | `vfs_mount.c` | 中端 | mount 登记 + cover |
 | `vfs_perm.c` | 中端 | owner mode |
-| `vfs_root.c` | 中端 | init facade |
+| `vfs_root.c` | 中端 | init 入口 |
 | `vfs_backend_ops.c` | 中端 | read/write 分发 |
 | `vfs_handle.c` / `vfs_open.c` | server 前端 | handle 表 + open |
 | `vfs_kern_load.c` | 内核 ingest | read→slice（**待** 接 cache） |

@@ -72,6 +72,14 @@ void syscall(struct trap_frame *syscall_ctx)
                 ret = sys_set_robust_list(syscall_ctx->ARCH_SYSCALL_ARG_1,
                                           syscall_ctx->ARCH_SYSCALL_ARG_2);
                 break;
+        case __NR_futex:
+                ret = sys_futex((u64)syscall_ctx->ARCH_SYSCALL_ARG_1,
+                                (i32)syscall_ctx->ARCH_SYSCALL_ARG_2,
+                                (u32)syscall_ctx->ARCH_SYSCALL_ARG_3,
+                                (u64)syscall_ctx->ARCH_SYSCALL_ARG_4,
+                                (u64)syscall_ctx->ARCH_SYSCALL_ARG_5,
+                                (u32)syscall_ctx->ARCH_SYSCALL_ARG_6);
+                break;
         case __NR_getppid:
                 ret = sys_getppid();
                 break;

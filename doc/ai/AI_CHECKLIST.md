@@ -408,10 +408,10 @@ When a new bug pattern appears during review/debug:
   **request** stays on backend listen port. Checklist: §2 + DECISIONS
   2026-08-06 + `lockfree-ipc` §8.3.
 
-- 2026-08-03: **VFS path nested FSM:** namespace prepare/commit + 
-  `vfs_coop_path` for OPEN/MKDIR/UNLINK/STAT/CHDIR/FACCESSAT. Do not
-  block listen in `vfs_backend_ipc_call` for those opcodes. Checklist: §2
-  + `IPC_RPC_FRAMEWORK.md`.
+- 2026-08-03: **VFS path nested FSM:** namespace prepare/commit +
+  `vfs_fsm_path` (was `vfs_coop_path`) for OPEN/MKDIR/UNLINK/STAT/CHDIR/FACCESSAT.
+  Do not block listen in `vfs_backend_ipc_call` for those opcodes. Checklist: §2
+  + `VFS_FSM.md` / `FSM_SERVER.md`.
 
 - 2026-04: **Field repurposing with union + type-safe caching (vmm_radix_tree_change_range_flags):**
   - **Pattern**: When repurposing struct fields as temporary cache, use union with
@@ -484,7 +484,7 @@ When a new bug pattern appears during review/debug:
     per-thread `sleep_port` (timer EXPIRE / signal CANCEL / future UART|pipe
     wake kmsg) — same model as `linux_time_sleep.c`. Until UART RX exists,
     console-only infinite wait synthesizes `POLLHUP` (no producer to wake).
-  - Checklist: §0 + `TIME_SUBSYSTEM_PLAN.md` §10; do not invent a parallel
+  - Checklist: §0 + `archive/TIME_SUBSYSTEM_PLAN.md` §10; do not invent a parallel
     wait queue outside IPC.
 
 - 2026-07-31: **Bring-up orchestration ≠ ash `while read` + nested VFS READ:**
@@ -670,10 +670,145 @@ When a new bug pattern appears during review/debug:
 - 2026-12-03: **Forward known-peer with `ipc_system_deliver_to`, not enqueue:**
   - Symptom: VFS control→data forward via `enqueue_msg_for_send` after
     `dequeue_recv_msg` wedged boot before `exec /init`.
-  - Cause / core rule: MSQ 假出队（`18-支持IPC的无锁MSQ队列实现.md` §1.5）禁止
+  - Cause / core rule: MSQ 假出队（`04-00-支持IPC的无锁MSQ队列实现.md` §1.5）禁止
     把仍可能当 dummy 的 `Message_t` 节点换到另一条 MSQ；`20` §7.3 对「已知
     receiver、无 port 会合」规定用 `ipc_system_deliver_to`（`send_pending` +
     `ipc_transfer_message`，对端 new `Message_t` 共享 `Msg_Data_t`）。
   - Fix: cd control forward only calls `ipc_system_deliver_to(..., false)`.
     Do not invent a third move-node path.
   - Checklist: §0e + core `ipc.h` system-deliver notes + IPC_RPC_FRAMEWORK.
+
+- 2026-12-15: **Hang ⇒ unreachable IPC; no leaf→leaf blocking under VFS nest:**
+  - Symptom: `/disk/tests/run_all` stalls around mmap after many FAT-backed
+    execs; single `mmap` via `sh -c` often still PASSes (load-dependent wedge).
+  - Heuristic: this class of “卡死” is **overwhelmingly** a thread blocked in
+    `recv_msg` / RPC wait for a reply that will never be delivered — prefer
+    that hypothesis over “slow I/O” before sprinkling prints.
+  - Cause (D2 path): FAT leaf under VFS coop nest did **blocking**
+    `vfs_backend_ipc_call` to blkdev leaf (leaf→leaf nest). Reply rendezvous
+    / coop progress can wedge permanently.
+  - Fix direction: same-AS `vfs_blkdev_read/write`; keep blkdev IPC leaf for
+    VFS only. Still forbid FAT→virtio direct.
+  - Checklist: §0 + DECISIONS 2026-12-15 + `DISK_FAT32_PLAN` §0.
+
+- 2026-12-15: **cas_lock / homemade busy across device wait — wrong layer:**
+  - Symptom: after FAT→in-process `vfs_blkdev_*` + `cas_lock`, `run_all`
+    hung after `brk` on `ch2b_exit`; `busy+schedule` unblocked some tests but
+    is still a mutex (violates `04-00` §1.1 / `06-03`).
+  - Cause: treated device exclusion as a lock instead of **single blk leaf +
+    lock-free IPC**; sync `read_fn` / in-process call fights coop FSM.
+  - Correct direction: FAT `ipc_rpc_coop_nested_call` → blk leaf (owns virtio);
+    resume on nest reply as next inbox message. Delete `vfs_blkdev.h` / busy.
+  - Checklist: §0 + §2 + DECISIONS 2026-12-15 coop nest FSM + `IPC_RPC_FRAMEWORK`.
+
+- 2026-12-15: **Leaf→leaf nest misuse (peer fallback / soft AGAIN / @n set_result):**
+  - Symptom: after coop nest rewrite, `/disk` `run_all` / first disk exec wedges
+    post `exec /init` (unreachable nest reply).
+  - Misuses: (1) nest reply fall back to VFS data thread when peer missing;
+    (2) treat bare `nested_call` `-E_REND_AGAIN` as parked (`waiting_blk`) without
+    `NESTED_SEND/RECV` — no resume ever; (3) `set_result` on job whose
+    `reply_port` is `@n*` — poll drops as client-gone.
+  - Fix: peer-only transfer; mirror `vfs_coop_issue_nested` for nest issue;
+    `ipc_rpc_coop_job_finish_or_nest` on poll/apply failure paths.
+  - Checklist: §2 + DECISIONS review notes + `IPC_RPC_FRAMEWORK`.
+
+- 2026-12-15: **FAT restart + one-cluster window = multi-cluster livelock:**
+  - Symptom: LOOKUP nests alternate two cluster offsets forever; never completes.
+  - Cause: sync `fat32_rofs_*` restarted after each nest; single window replaces
+    the previous cluster, so dirs spanning 2+ clusters never stay fully cached.
+  - Fix: per-job multi-slot cluster window (`VFS_FAT32_WIN_SLOTS`) until stepped FSM.
+  - Checklist: §5 + DECISIONS 2026-12-15 review note (4).
+
+- 2026-12-15: **Page-cache ensure must not sync-fill FAT/backends:**
+  - Symptom: aarch64 `/disk` `run_all` intermittent stall near dup2/execve/getpid
+    after FAT backend fill was wired into `vfs_pcache_ensure` (D3 gate clean).
+  - Cause: shared ensure + long sync `vfs_backend_ipc_call` overlaps VFS→FAT→blk
+    nest (08-01 class); incomplete published slots worsen concurrent fills.
+  - Fix: ensure populates **KVA backends only**; FAT uses private
+    `fill_owned`/`kern_fill` then `try_publish` complete clone. try_read stays
+    hit-only. Cross busybox applet install: qemu-user `--list` when native exec fails.
+  - Checklist: §1 publish-after-complete + §2 + 2026-08-01 notes.
+
+- 2026-12-15: **FAT boot FAT-mirror vs blk leaf virtio ownership:**
+  - Symptom: intermittent aarch64 hang before `vfs_fat32` coop / mid `run_all`
+    after D3; bootstrap waits `vfs_fat32_boot_ready`.
+  - Cause: (1) bulk FAT mirror via sync `vfs_backend_ipc_call`→blk coop wedges
+    reply rendezvous; (2) direct virtio during open **while** blk already in
+    coop = concurrent DMA; (3) skipping `fat_cache` thrashing nest window;
+    (4) `boot_ready` before blk listen ⇒ early nest→blk with no server.
+  - Fix: boot open uses direct virtio; `vfs_fat32_boot_io_done` gates blk
+    entering coop; keep `fat_cache`; set `boot_ready` only after blk port
+    exists; serve path nest→blk only.
+  - Checklist: §2 + DISK_FAT32_PLAN (blk owns virtio after boot).
+
+- 2026-12-16: **FSM Server boot must not blocking-RPC from data thread:**
+  - Symptom: after blk/fat/vfs FSM rewrite, qemu hangs after control forward /
+    cpio+ramfs ready; never `[VFS/fat32] FSM data ready` / Boot exec.
+  - Cause: FAT data path used `vfs_backend_ipc_call` sector ping to blk
+    (forbidden: intermediate Server data plane blocking on callee). Also FAT
+    mutated mount table locally (VFS owns serialization).
+  - Fix: poll `vfs_blkdev_serving` + `schedule`; `/disk` via boot-thread
+    `KMSG_OP_VFS_MOUNT` (`vfs_cli_k_*`, pid 0). Steady-state nest unchanged.
+  - Checklist: §2 + `IPC_RPC_FRAMEWORK.md` FSM §6 + `FAT32_FSM.md` boot.
+
+- 2026-12-16: **Nest cookie seq must be SMP-atomic; peer table must not steal:**
+  - Symptom: `/disk` `run_all` intermittent wedge between tests (after
+    `=== /disk/tests/<next> ===`, before START) on aarch64/x86 under SMP;
+    singles usually PASS (load-dependent unreachable nest reply).
+  - Cause: `ipc_rpc_coop_nested_call` used non-atomic `++nest_cookie_seq`
+    while VFS data and FAT→blk nest allocate on different CPUs → duplicate
+    cookies overwrite peer table entries; full-table path also stole slot 0.
+  - Fix: `atomic64_fetch_inc` for cookies; peer register fails closed (no
+    steal); register peer before enqueue so fast replies cannot miss.
+  - Checklist: §2 (cross-CPU identity uniqueness) + §0 hang⇒unreachable IPC.
+
+- 2026-12-16: **Nest reply transfer must not unbounded-schedule; clear peer on orphan:**
+  - Symptom: same `/disk` run_all wedge; progressive worse under continuous re-runs.
+  - Cause: (1) `ipc_rpc_nest_reply_transfer` retried `schedule` forever on
+    `AGAIN` (including exited peer) — wedges the leaf coop thread so all
+    FAT/blk clients hang; (2) orphan nest replies and failed transfers left
+    peer-table slots occupied → table full → further nests fail closed.
+  - Fix: bound spins + bail if peer exited; `nest_peer_clear` on timeout/
+    exit/orphan apply path.
+  - Checklist: §2 (server must not block forever in helper) + §5 teardown.
+
+- 2026-12-16: **virtio wait_buf irq path must not unbounded-block:**
+  - Symptom: `/disk` run_all hang after `[fat32] park … waiting_blk=1` on
+    LOOKUP/READ (kern_load sync or nest); singles often OK.
+  - Cause: `virtio_vq_wait_buf` irq_mode used blocking `recv_msg`; `AGAIN`
+    retried with no spin bound — missed wake wedged blk leaf, FAT nest never
+    resumed (unreachable IPC).
+  - Fix: bounded spin on all paths; irq_mode uses `ipc_try_recv_msg` +
+    periodic `schedule`; **virtio-blk leaves irq_mode off** (poll completion)
+    until a proven hybrid lands — aarch64 `run_all` 15/15 under continuous
+    re-runs after poll-only.
+  - Checklist: §2 + hang⇒unreachable IPC (leaf must not wedge device wait).
+
+- 2026-12-17: **`_k_free` must not index `per_cpu` with unchecked `allocator_id`:**
+  - Symptom: aarch64 quiet `run_all` (FSM_TRACE=0) intermittent
+    `KERNEL PANIC` in `_k_free` / cross-CPU path; FAR =
+    `per_cpu_offset_base + (junk_id<<3)` (e.g. `0xfffb8002…`), ELR on
+    `ldr [base, id, lsl #3]`. Heavy `[fsm]` logging had been masking it.
+  - Cause: bad free / corrupted `object_header` left a pointer-sized value
+    in `allocator_id`; else-branch did `per_cpu(kallocator, id)` with no
+    range check → wild load → KP.
+  - Fix: gate once at `_k_free` entry — `chunk->magic == CHUNK_MAGIC` and
+    `0 <= allocator_id < RENDEZVOS_MAX_CPU_NUMBER` — then local free or
+    cross-CPU `per_cpu` send; no second magic in `chunk_free_obj` (remote
+    drain trusts send-side check). Log tid/name/lr; upper bad-free source
+    still open.
+  - Checklist: §0 (validate before per-CPU index) + kmalloc cross-CPU free.
+
+- 2026-12-18: **`Message_t` double-free → bad `kfree`; poison `allocator_id`:**
+  - Symptom: aarch64 quiet KP in `_k_free` (junk `allocator_id`); with
+    entry gate, soft-fail then freelist poison catch `id=-1` from
+    `free_message_ref_real` (linux_boot / idle_thread). Same class as
+    pointer-shaped id before poison (header addr in id field after
+    freelist corruption).
+  - Cause: `Message_t` freed twice via `free_message_ref` / EBR (upper
+    IPC still open).
+  - Fix (allocator): keep original `i64 allocator_id` layout. On `_k_free`
+    claim, set `allocator_id = -1` before local/cross-CPU dispatch;
+    restore on alloc. Consecutive double-free hits `id < 0` and rejects.
+    Does not catch post-realloc stale free (upper-layer still open).
+  - Checklist: §0 validate before per-CPU index + §5 lifecycle.

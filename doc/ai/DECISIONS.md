@@ -5,6 +5,201 @@ Format: Context / Decision / Consequences.
 
 ---
 
+## 2026-12-17 | Servers are one directory per module; UT under `tests/`
+
+- Context: `servers/fs/` mashed VFS + all leaves; UT lived in a parallel `ut/<module>/` tree.
+- Decision: Production + tests co-located: `servers/{vfs,blkdev,fat32,cpio,ramfs,clean}/` with `tests/test_msgs.c`. Shared harness stays in `servers/ut/`. Makefile `-I` each module dir so `#include "vfs_backend.h"` keeps working. `make SERVER_UT=1 run` → boot mounts, `servers_ut_run_all()`, poweroff. Forge via `*_ut_inject` (same inbox as ISR/nest).
+- Consequences: Wildcard `servers/*/*.c` + `servers/*/tests/*.c`. Opcode inventory: `servers/ut/coverage.h`.
+
+---
+
+## 2026-12-16 | FSM (state-machine) kernel Server is mandatory for waiters
+
+- Context: `/disk` and earlier VFS hangs repeatedly reduced to **unreachable IPC**: a Server data path blocked waiting for callee reply or device completion, so the whole chain stalled. Ad-hoc nest/coop patches were not enough as a writing discipline.
+- Decision: Any kernel Server that must wait for an event uses **control + data** threads and a **message-driven state machine** on a single data inbox: caller requests and callee replies are equal messages (discriminate by opcode/layout); to wait, encode resume point + context into the outbound message and continue the loop without blocking. User sync syscall may block on reply. Pure in-memory servers with no wait are exempt. **Device leaves wait on IRQ as inbox messages** (ISR ack + `ipc_system_deliver_to(data)`), not blocking `recv` in the data thread. Canonical: [`IPC_RPC_FRAMEWORK.md`](../linux_compat/protocols/IPC_RPC_FRAMEWORK.md), [`FSM_SERVER.md`](../linux_compat/protocols/FSM_SERVER.md), [`BLKDEV_FSM.md`](../linux_compat/protocols/BLKDEV_FSM.md) / [`FAT32_FSM.md`](../linux_compat/protocols/FAT32_FSM.md) / [`VFS_FSM.md`](../linux_compat/protocols/VFS_FSM.md). Runtime: `fsm_server.h`. **Per-server：先冻结状态+消息码（对外协议）再改写；只保留正确完整路径，删旁路。** `ipc_rpc_coop_*` 过渡；迁入顺序 blk → fat → vfs。
+- Consequences: Per-server state/opcode tables are external protocols. Reviewers reject data-thread device block and half-migrated coop+FSM mixes.
+
+## 2026-12-16 | blk/fat/vfs landed on `ipc_fsm_*`; boot must stay off data-plane RPC
+
+- Context: After FSM rewrite, x86 hung before Boot exec: FAT data thread `vfs_backend_ipc_call` pinged blk (forbidden), and FAT mutated mount table.
+- Decision: **Steady-state** = nest_tx / IRQ_DONE / `VFS_MSG_BE_DONE` only. **Boot**: direct virtio until `boot_io_done` → blk enters FSM → FAT polls `vfs_blkdev_serving` (schedule, no blocking RPC) → `boot_ready` → data loop. **`/disk`** mounted by **boot thread** via `KMSG_OP_VFS_MOUNT` (`vfs_cli_k_*`). Shared helper `ipc_rpc_reply_to_caller`.
+- Consequences: Pattern Log 2026-12-16 FSM boot; `FAT32_FSM.md` boot steps. aarch64 still has rare between-test hang / munmap KP — track separately.
+
+---
+
+## 2026-12-15 | FAT→blk = coop nest FSM (supersedes in-process / cas_lock / busy)
+
+- Context: Disk hang class ≈ unreachable IPC. First wrong fix: drop leaf→leaf and call `vfs_blkdev_*` in-process under `cas_lock`, then `busy+schedule` — a homemade mutex. That contradicts core **`04-00` §1.1** and **`06-03`**. Compat RPC is **stateless coop**: `nested_call` / try_send, state on job/`@n`, reply = next inbox message (`IPC_RPC_FRAMEWORK.md`, `vfs_coop*`).
+- **Wrong paths:** (1) FAT blocking `vfs_backend_ipc_call` blk under VFS nest; (2) in-process `vfs_blkdev_*` + cas/busy; (3) sync `read_fn` blocking in leaf handler.
+- **Decision:** **VFS → nest → FAT → nest → Blk leaf → virtio**. Blk owns device. FAT serve: `ipc_rpc_coop_nested_call` + PARKED + resume. Nest reply peer via `ipc_rpc_nest_peer_lookup` (not hardcode VFS). Boot open may blocking-IPC once. Delete `vfs_blkdev.h`.
+- **Review notes (same day):** Job disk window must be per-cookie (not global); nest/`set_result` reply rules must match leaf adapt / `vfs_coop_finish`; nest-peer table short `cas_lock` only. Restarting sync `fat32_rofs_*` after each cluster fill is a temporary shape — prefer explicit FSM later; must not reintroduce device mutexes.
+- **Review notes (misuse fixes):** (1) Never fall back nest reply to `vfs_server_thread_get` — leaf→leaf misdelivery wedges the real waiter. (2) `nested_call` soft `AGAIN` without `NESTED_*` must **not** set `waiting_blk` / PARKED as if nested (mirror `vfs_coop_issue_nested`). (3) Outer job with `@n` reply_port must finish via nest transfer, never `set_result` (poll would drop as “client gone”). (4) Restart+single-cluster window livelocks on multi-cluster dirs — per-job multi-slot window required until explicit FAT FSM.
+- Consequences: See [`DISK_FAT32_PLAN.md`](../linux_compat/DISK_FAT32_PLAN.md) §0.1.
+
+---
+
+## 2026-12-15 | (superseded) FAT block I/O: in-process `vfs_blkdev_*`
+
+- Superseded same day by **coop nest FSM** entry above. Kept only as a negative example: do not reintroduce sync in-process device mutexes.
+
+---
+
+## 2026-12-12 | `device_types.h` + `irq_attr`; `dev_root` on public API header
+
+- Context: Layout types must not live in `common/` (device contract, not a DSA/tool), and a header-only “device_common module” is not a real module. Modules still must not need prepare/request just to embed `device_node`.
+- Decision: `common/irq_attr.h` for trigger/polarity. `rendezvos/device/device_types.h` for `device_node` / ops / `dev_res`. `device.h` = public API + `extern dev_root`. Modules include `device_types.h`; only publishers/finders that touch `dev_root` include `device.h`.
+- Consequences: Honest `rendezvos/device/` path; no hollow `common/device_common.h`.
+
+---
+
+## 2026-12-13 | `struct region` helpers + `region_allocator` (library first)
+
+- Context: Boot `memory_regions`, PCI BARs, kmalloc page chunks, and a planned MMIO VA arena all need the same half-open `[addr,len)` geometry; ad-hoc `start`/`len` fields duplicated.
+- Decision: Keep **`struct region`** in `common/mm.h` with small predicates (`set` / `end` / `overlap` / `contains` / `left_adjacent` / …). Add **`region_allocator`** (ordered free list + pluggable `select`: first/next/best/worst-fit); **not** `MM_COMMON` (free needs length; lock is caller's). Adopt embeds in **`pci_resource`** and **`page_chunk_node`**; boot `m_regions` uses the helpers. Do **not** put punch-hole/`diff` in `common/mm.h`.
+- Consequences: Geometry helpers stay in `common/mm.h` (`10-02-公共基础库与数据结构.md`); algorithm docs in `02-01-区间与region分配器.md` (not under phy/buddy `02-00-物理内存与Buddy分配器.md`). Adopters noted in `02-04-kmalloc与内核堆.md` / `09-04-PCI枚举与配置空间.md`. MMIO arena wiring is a follow-on consumer.
+
+## 2026-12-13 | MMIO map replaces empty-identity (uses `region_alloc`)
+
+- Context: `map_kernel_identity_empty_range` was the MMIO path (identity + offset). Shared 4KiB phys pages cannot safely share one identity VA.
+- Decision: **Replace** empty-identity with **`map_kernel_mmio_range` / `unmap_kernel_mmio_range` in `mm_kernel_utils`**. VA placement uses **`region_alloc_first_fit`** over **`KERNEL_MMIO_VA_*` = `[0xfffffe0000000000, +4GiB)`** in **byte** units (callers only allocate page-aligned lengths). `ensure_kernel_identity_range` remains for firmware lifetime maps. Init once after `virt_mm_init`. On `unmap` partial PTE failure, **do not** return the VA to the allocator.
+- Consequences: Depends on the region library ADR above. Post-`virt_mm_init` only. Early UART unchanged. Disjoint from identity (`KERNEL_VIRT_OFFSET + phy`) and `map_pages`. Docs: `mm_kernel_utils.h`, `02-01` / `02-02`, `09-01`.
+
+---
+
+## 2026-12-14 | PCI 64-bit BAR size; x86 IRQ route soft-fail for prepare
+
+- Context: virtio-blk `device_prepare` returned `-E_REND_NO_MEM` mapping a BAR whose `len` was `0x100004000` (4GiB+). Root cause: 64-bit BAR size used `(~hi)+1` spliced onto `(~lo)+1`; when hi probe is `0xffffffff`, hi size becomes 1. Separately, x86 `arch_device_irq_route` hard-failed prepare when `madt_irq_route` failed, blocking poll-only drivers.
+- Decision: Size 64-bit BARs with a single `~probe64+1`. On x86 route failure, clear `hwirq` to INVALID and still succeed prepare (same optional-IRQ policy as aarch64).
+- Consequences: virtio-pci prepare + poll I/O work on q35; `device_request_irq` still fails cleanly if route was skipped.
+
+---
+
+## 2026-12-14 | Device tree: drop PCI `ref_count`; reserve node lifetime hooks
+
+- Context: PCI `ref_count` only gated `enable` after `get`/`put` were deleted (dead check). Dynamic node lifetime still deferred.
+- Decision: **Delete** `pci_node.ref_count` and the enable `>1` check. On `device_node` reserve **`i32 refcount`**; next to `dev_root` reserve **`device_tree_lock` (`cas_lock_t`)**. Both unused while the tree stays boot-static; comments mark them for later dynamic insert/remove + get/put (simple counter under the tree lock — not necessarily `refcount.h`).
+- Consequences: One place for future lifetime; no misleading PCI-private counter. Find still borrows unlocked.
+
+---
+
+## 2026-12-14 | `strlen_s` (bounded strlen)
+
+- Context: DT `compatible` string lists live in a finite `[data,len)` blob; unbounded `strlen` is unsafe if an entry lacks NUL before `len`. Call sites were hand-rolling `while (i < max && p[i])`.
+- Decision: Add **`strlen_s(s, max)`** next to `strcmp_s` in `common/string.h` / `kernel/mm/string.c` (return index of first NUL in `s[0..max)`, or `max` if none; word-scan like `strlen` but never read past `max`). First consumer: `dtb_device_ops` COMPAT match.
+- Consequences: Prefer `strlen_s` for bounded buffers; keep plain `strlen` for trusted C strings. Docs: `10-02` §4.1; `09-02` §4.3.
+
+---
+
+## 2026-12-13 | `device_find_matching` (unified probe discovery)
+
+- Context: Resource open was unified (`device_prepare`), but discovery still named firmware-private DFS finders. Callers should program to `device_node` only.
+- Decision: **One walk:** `device_find_matching` over `dev_root`. **Per-node only** in firmware: `ops->match`. Match keys: `DEVICE_MATCH_PCI`, `DEVICE_MATCH_DT_COMPAT` / `DT_NAME` / `DT_TYPE` (`str`). `from == NULL` from root; non-NULL continues **after** `from`. Borrow only. **Delete** DTB `find_by_name`/`type`/`compatible` / `_dtb_node_find` and **`pci_get_device`/`put`** (no parallel walk+match APIs).
+- Consequences: Platform boot (chosen/cpu), GIC/PSCI, virtio all use this entry. PCI `ref_count` field remains for enable_hw checks but is not bumped by discovery. Docs: `09-01` / `09-02`.
+
+---
+
+## 2026-12-13 | `device_unprepare` is the only teardown
+
+- Context: `device_res_drop` (prepare rollback) and `device_unprepare` did the same `disable_hw` → unmap → free work with divergent error handling.
+- Decision: **One function: `device_unprepare`.** Always completes unmap + free (`res == NULL`) so prepare can retry; returns `disable_hw`'s error if that hook failed. Prepare failure paths call `(void)device_unprepare(dev)`.
+- Consequences: Supersedes 2026-12-12 `device_res_drop` ADR. Doc: `09-01-设备公共头与dev_res.md` §3 / §3.1.
+
+---
+
+## 2026-12-12 | `prepare` / `unprepare` lifecycle; `device_get_mmio`
+
+- Context: Open path needed a close; `device_mmio` name read like a verb not a getter.
+- Decision: Pair **`device_prepare` ↔ `device_unprepare`** (`disable_hw` + **unmap MMIO** + free `dev->res`). Rename accessor to **`device_get_mmio`**. IRQ still `request`/`release_irq` around the resource window.
+- Consequences: Doc `09-01-设备公共头与dev_res.md`; callers must `release_irq` before `unprepare` if they claimed a vector. MMIO map policy refined by 2026-12-13 ADR above. Teardown unification: see 2026-12-13 `device_unprepare` ADR.
+
+---
+
+## 2026-12-12 | One `device_*` caller surface; fixed `dev_res.mmios[]`
+
+- Context: Split fill APIs + dynamic `mmios` alloc were leftover complexity; DT already capped at 16, PCI at 6 BARs.
+- Decision: **Drivers call only `device_prepare` / `unprepare` / `request_irq`·`release_irq` / `device_get_mmio`.** `dev_res` uses flexible `mmios[]` sized to `n_mmio` after a stack scratch fill. Ops fill only writes the scratch. **`DEV_MMIO_MAX` = 16** (scratch / overflow ceiling; intentional, not PCI BAR count).
+- Consequences: irq-only ≈ header only; PCI sparse BAR slots. Doc: `09-01-设备公共头与dev_res.md`. Refined by prepare/unprepare ADR above.
+
+---
+
+## 2026-12-12 | `device_prepare` failure → `device_res_drop` *(superseded)*
+
+- Context: After heap `res` was attached, `enable_hw` / `arch_device_irq_route` / map failures used to return with `dev->res != NULL`, blocking retry and leaking the block.
+- Decision *(historical)*: On those failures, **`device_res_drop`**: best-effort `disable_hw`, then free, `res = NULL`.
+- Superseded by: **2026-12-13 | `device_unprepare` is the only teardown** (same path for rollback and close).
+
+---
+
+## 2026-12-11 | aarch64 SPI `global_irq_id` == INTID
+
+- Context: SPI space used base 0 and gid = SPI index, forcing `hwirq_to_global` (INTID−32). x86 already used gid = GSI. Extra space base was `GIC_NR_SPI_DEFAULT` (988) to sit after SPI *indices*.
+- Decision: SPI `global_irq_id_base = GIC_SPI_START`; **gid == INTID**; `priv[INTID - base]`. Extra `GIC_EXTRA_GID_BASE = GIC_SPI_END+1` (1020) so ranges do not overlap. Drop `hwirq_to_global`; `device_request_irq` uses resolved `hwirq` as gid.
+- Consequences: DT/resolve/IAR/`enable_spi`/`irq_global_alloc` share INTID. `choose_local` / `entry_from_local` lose ±32.
+
+---
+
+## 2026-12-11 | IRQ wiring: compose at device, trap stays primitives
+
+- Context: Drivers would otherwise copy `irq_global_alloc` + `register_irq_handler` + `irq_enable`. Putting that inside `device_prepare` mixes resource open with delivery policy (cpu/handler). A trap-level `irq_request` would be composition in the wrong layer.
+- Decision: **Trap** keeps only primitives. **Device** owns `device_request_irq` / `device_release_irq` (read `dev_res` → compose alloc/register/enable or disable/free). `device_prepare` still does not claim vectors.
+- Consequences: virtio may bind IRQ via `device_request_irq` while I/O stays poll; timer/IPI/migrate still use raw trap APIs.
+
+---
+
+## 2026-12-11 | `arch_device_irq_route` (not PCI/DTB `#ifdef`, not ops table, not hook)
+
+- Context: `pci_dev_res_fill_irq` briefly called `madt_irq_route` under `#ifdef _X86_64_`; DTB fill did GIC 3-cell under `#ifdef _AARCH64_`. That violated “PCI stops at Pin/Line” and duplicated platform decode in firmware modules. Parking the hook in `irq_space` / `trap/` / MADT-only files was rejected — it is device-facing.
+- Decision: `device_ops.fill` stages firmware identity in **`dev_irq.hwirq`** (with MMIO). Remap is **`arch_device_irq_route`** (inside `device_prepare`; per-arch `arch/*/device/irq_route.c`), which **overwrites** `hwirq` with the platform wire id / gid. Backends are value-in/value-out like **`madt_irq_route` / `gic_dt_route_irq`** (no `device_node`); aarch64 device layer reads DT cells then calls GIC. x86 later may add `_PRT`. **No** `pci_set_*_router` hook.
+- Consequences: `irq_space` / trap stay numbering and delivery. After route, firmware Line/index is not retained. Docs: `09-01-设备公共头与dev_res.md` + `09-04-PCI枚举与配置空间.md` / `09-02-DTB与设备树-aarch64.md` cross-links (2026-12-12).
+
+---
+
+## 2026-12-11 | `device_ops` identity; drop kind flags (E17)
+
+- Context: Brief `DEV_FLAG_KIND_*` on `device_node` duplicated what ops tables already encode; callers wanted fill/enable/map orchestration in core without a parallel enum.
+- Decision: `device_node.ops` points at global `pci_device_ops` / `dtb_device_ops`. Downcast = `ops == &*_device_ops` then `container_of`. `device_prepare(dev, irq_index)` = fill → route → mmio_enable. No kind/flags field. Prepare at match/probe (not tree-build).
+- Consequences: Adding a firmware type = new ops table + embedder. Docs: **`09-01-设备公共头与dev_res.md`** rewritten; older kind wording in `09-02-DTB与设备树-aarch64.md` / `09-04-PCI枚举与配置空间.md` superseded by this ADR + `09-01-设备公共头与dev_res.md`.
+
+---
+
+## 2026-12-09 | Common `device_node` + single `dev_root` (E17)
+
+- Context: PCI and DTB each had a private tree rooted at `pci_root` / `device_root`. Need a shared OS type for later `dev_res` fill without merging firmware topologies.
+- Decision: Introduce `struct device_node` as the **first field** of `pci_node` and renamed `dtb_device_node`. One global `dev_root`. Identity and prepare later refined by **2026-12-11** (`ops`, not kind flags). MMIO/IRQ fill + common map; trap alloc/enable stay outside. Docs: full **`09-01-设备公共头与dev_res.md`**, evolution **E17**.
+- Consequences: No single merged multi-type tree yet. Drivers that only need resources go through `device_node`/`dev_res`; virtio protocol transports remain in compat. No core bus registry / get-put / hotplug yet.
+
+---
+
+## 2026-12-08 | PCI INTx stops at Pin/Line; platform `madt_irq_route`
+
+- Context: INTx briefly used a `pci_set_legacy_irq_router` hook and stored GSI/sense on `pci_node`. That pulled platform routing into the PCI module and duplicated types (`u8` vs enums).
+- Decision: **PCI** only reads config Pin/Line (`pci_read_irq_from_header`); **pin=0 forces line=0xff**. **No** router hook / `pci_assign_irq` / node GSI fields. **x86** `madt_irq_route(line, pci_bus, …)` does ISO (&lt;16) or identity (≥16 / no SO) + sense. `pci_enable_device` ≡ `pci_enable_resources` (decls only in `pci_ops.h`).
+- Consequences: Drivers/arch call `madt_irq_route` with the line, then trap alloc/enable. Future ACPI `_PRT` replaces **PCI** use of Line→route; MADT ISO remains for **ISA** IRQs. Docs: `38` §4.3, `35` §7.3.1, `26` §2. E5 still owns MSI / `_PRT` / device wiring.
+
+---
+
+## 2026-12-08 | disk.img + FAT32; virtio layered (vq / transport / blk)
+
+- Context: Next mainline moves tests onto FAT32 `disk.img`. Core now has `pci_enable_resources` (IRQ-decoupled) and `madt_irq_route`; MSI/`_PRT` still out. Only virtio-blk is in scope first, but queues must serve later devices.
+- Decision: Mainline per [`DISK_FAT32_PLAN.md`](../linux_compat/DISK_FAT32_PLAN.md) **§0**: virtio-blk **poll** (x86 **virtio-pci** / aarch64 **virtio-mmio**); FAT32 RO at `/disk`. **Virtio split from day one** (§0.2): **core** (virtqueue + feature/status + cfg accessors) / **transport** (pci, mmio) / **device** (blk only). No full virtio bus registry yet. No device IRQ for bring-up; **no core change required** (`pci_enable_resources` + identity map BAR).
+- Consequences: Do not block on E5 MSI/`_PRT`. Do not embed vq inside blk-only files. Later virtio-net/etc. add a device layer only. INTx optional later in the driver via `madt_irq_route`.
+
+---
+
+## 2026-12-03 | (superseded) disk.img + FAT32; virtio-blk poll both arches
+
+- Superseded by **2026-12-08** entry above. Old text assumed `pci_assign_irq` rolled back COMMAND (no longer true) and did not lock the virtio core/transport/device split.
+
+---
+
+## 2026-12-03 | futex: embedded anon port + should_block_hook (no core waitqueue)
+
+- Context: M3 needs `FUTEX_WAIT`/`WAKE`. GOALS listed (1) core thin waitqueue vs (2) bare `thread_set_status`+hash. Core v0.1.0 already documents **anon port** sleep and **`should_block_hook`** for the futex word race (`20` §6.8; `ipc.c` comments). nanosleep/poll already block on per-thread anon ports.
+- Decision: **Compat-only.** Each waiter **embeds** a `Message_Port_t` (`message_port_init`); WAIT = check word → hash-link → install hook → `recv_msg(&waiter->port)`; WAKE = `arch_mb` then `ipc_system_try_deliver` to matching waiters' ports. No new core primitive; no inventing non-port sleep.
+- Consequences: clear_tid exit can `FUTEX_WAKE` after store-0; signals already generic-wake unknown recv ports via `linux_ipc_recv_wake_for_signal`. **Timeout**: same embedded port + `rendezvos_timer_event` (EXPIRE → `-ETIMEDOUT`). Shared / requeue deferred.
+
+---
+
 ## 2026-12-03 | VFS = control + data (cd); RPC framework hosts the model
 
 - Context: Single-thread `ipc_rpc_coop_server_loop` on `vfs_listen` mixes accept with nested FS work. Desired model: FTP-style control (blocking listen / match) + one data thread (inbox, continuation/jobs, outbound try_send/transfer); empty data inbox yields via `schedule()` (no new core block). Policy stays in `linux_layer/ipc`, not core.
@@ -83,7 +278,7 @@ Format: Context / Decision / Consequences.
 ## 2026-07-27 | VFS tables use growable page_slice (no fixed BSS)
 
 - Context: cpio/ns raised to 2048 fixed BSS, readdir used 128KiB static/`names[][]` on stack, handles/ramfs/blkdev similarly hard-capped — demo-era bombs.
-- Decision: `vfs_slice_table` packs records so none straddle pages; grow via `page_slice_set_size` + new pages (old KVAs stay valid). Soft max `VFS_SLICE_TABLE_SOFT_MAX`. Stack I/O uses one heap PAGE scratch. See [`VFS_DYNAMIC_STORAGE.md`](../linux_compat/VFS_DYNAMIC_STORAGE.md).
+- Decision: `vfs_slice_table` packs records so none straddle pages; grow via `page_slice_set_size` + new pages (old KVAs stay valid). Soft max `VFS_SLICE_TABLE_SOFT_MAX`. Stack I/O uses one heap PAGE scratch. See [`archive/VFS_DYNAMIC_STORAGE.md`](../linux_compat/archive/VFS_DYNAMIC_STORAGE.md).
 - Consequences: Rootfs growth no longer requires recompiling caps; OOM returns errors; namespace pointer links remain valid across grow.
 - Follow-up (same day): **S2** — drop `vfs_ns_node.path[]`, rebuild with `vfs_ns_path_of` (cpio/ramfs/inode/fd path kept as keys/snapshots). **S3** — mount / backend registry / pcache slots also on `vfs_slice_table`.
 

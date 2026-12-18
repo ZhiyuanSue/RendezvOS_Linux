@@ -3,7 +3,7 @@
 > **Status**: **ARCHIVED**（2026-08-09）— busybox bring-up 妥协账关闭  
 > **结论**: 初步启动 busybox 改造视为完成；后续见 [`../NEXT_PLAN.md`](../NEXT_PLAN.md)  
 > **演进叙事**: [`../BOOT_PATH_EVOLUTION.md`](../BOOT_PATH_EVOLUTION.md)  
-> **相关（历史）**: [`../INITRAMFS_PLAN.md`](../INITRAMFS_PLAN.md) · [`../VFS_DYNAMIC_STORAGE.md`](../VFS_DYNAMIC_STORAGE.md) · [`../EXECVE_IMPLEMENTATION_STATUS.md`](../EXECVE_IMPLEMENTATION_STATUS.md) · [`../USER_TESTS.md`](../USER_TESTS.md) · [`../SYSCALLS.md`](../SYSCALLS.md) · [`../protocols/IPC_RPC_FRAMEWORK.md`](../protocols/IPC_RPC_FRAMEWORK.md) · [`../../ai/DECISIONS.md`](../../ai/DECISIONS.md)
+> **相关（历史）**: [`../INITRAMFS_PLAN.md`](../INITRAMFS_PLAN.md) · [`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md) · [`../EXECVE_IMPLEMENTATION_STATUS.md`](../EXECVE_IMPLEMENTATION_STATUS.md) · [`../USER_TESTS.md`](../USER_TESTS.md) · [`../SYSCALLS.md`](../SYSCALLS.md) · [`../protocols/IPC_RPC_FRAMEWORK.md`](../protocols/IPC_RPC_FRAMEWORK.md) · [`../../ai/DECISIONS.md`](../../ai/DECISIONS.md)
 
 本文是 **为尽快跑通 busybox demo 而做的妥协** 的历史账本，**不再作 live 真源**。  
 文中「仍开放」在归档时重分类：交互 UART / `/dev` 等 → [`../NEXT_PLAN.md`](../NEXT_PLAN.md)（额外或主线可选）；勿再当作 busybox P0 阻塞项。
@@ -36,7 +36,7 @@
 | P1 | aarch64 SMP 体感慢 | [`../NEXT_PLAN.md`](../NEXT_PLAN.md) §2 D |
 | P2 | busybox 构建（static / 关 tc） | [`../NEXT_PLAN.md`](../NEXT_PLAN.md) §2 E |
 | P3 | `/dev/*`、shebang、头文件分层 | VFS / exec 主线可选 |
-| 扩展 | readdir / tombstone / 256KiB | [`../VFS_DYNAMIC_STORAGE.md`](../VFS_DYNAMIC_STORAGE.md) |
+| 扩展 | readdir / tombstone / 256KiB | [`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md) |
 | 演进 | nested request 直发 | 刻意不做，见 NEXT_PLAN §5 |
 
 **归档后下一步** → [`../NEXT_PLAN.md`](../NEXT_PLAN.md)（含 core TODO 索引 + UART server）。
@@ -282,7 +282,7 @@ QEMU 默认 **`MEM_SIZE=512M`**（仅 `run` 的 `-m`，**不必**为改内存而
 
 ## P1 — initramfs / VFS 容量妥协（✅ 已回收 → 动态表）
 
-> **2026-07-27 回收完成**：`vfs_slice_table`（page_slice 可增长）覆盖 S0–S3。权威说明见 [`VFS_DYNAMIC_STORAGE.md`](../VFS_DYNAMIC_STORAGE.md)。下列为历史记录。
+> **2026-07-27 回收完成**：`vfs_slice_table`（page_slice 可增长）覆盖 S0–S3。权威说明见 [`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md)。下列为历史记录。
 
 ### cpio / namespace 上限（历史）
 
@@ -306,7 +306,7 @@ QEMU 默认 **`MEM_SIZE=512M`**（仅 `run` 的 `-m`，**不必**为改内存而
 | ramfs / pcache 256KiB 文件上限 | 策略上限 |
 | cpio/ramfs 扁平 `path[]` | 主键，有意保留 |
 
-详见 [`VFS_DYNAMIC_STORAGE.md`](../VFS_DYNAMIC_STORAGE.md)「建议后续」。
+详见 [`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md)「建议后续」。
 
 ---
 

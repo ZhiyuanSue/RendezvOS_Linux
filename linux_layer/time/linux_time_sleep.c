@@ -257,7 +257,8 @@ i64 linux_time_sleep_until_count(tick_t deadline_count,
 
                 token = ++ta->sleep_timer_token;
 
-                err = rendezvos_timer_event_init(event, 0, port, token);
+                err = rendezvos_timer_event_init(event, 0, port, NULL, token,
+                                                NULL);
                 if (err != REND_SUCCESS) {
                         schedule(percpu(core_tm));
                         continue;

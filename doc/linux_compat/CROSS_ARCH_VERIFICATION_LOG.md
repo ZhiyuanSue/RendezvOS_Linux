@@ -3,7 +3,60 @@
 > **Purpose**: Record **paired** x86_64 / aarch64 runs after proc/signal/wait milestones.
 > Harness PASS alone is insufficient — compare **stdout structure** and kernel-side noise.
 
-**Last updated**: 2026-07-09 (maintainer runs: `aarch64_run.log`, `x86_64_run.log`)
+**Last updated**: 2026-12-16（blk/fat/vfs FSM 迁入 · **x86_64 + aarch64**）
+
+---
+
+## 2026-12-16 — blk/fat/vfs → `ipc_fsm_*`（boot 合规 + `/disk` gate）
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`**（单次干净） | 连续 **~17/20** 全过；偶发 hang（测间/exec）或 munmap KP |
+| CMDLINE | `sh /disk/tests/run_all.sh` | 同左 |
+| Rootfs | cpio=busybox `/`；**测例 ELF 在 FAT `disk.img` → `/disk/tests`** | 同左 |
+| SMP | 4 | 4 |
+
+**compat**: Server 迁入 `ipc_fsm_*`（协议 `BLKDEV_FSM` / `FAT32_FSM` / `VFS_FSM`）。Boot：FAT 禁 data 面 `vfs_backend_ipc_call` ping；轮询 `vfs_blkdev_serving`；`/disk` 由 boot 线程 `VFS_MOUNT`。`ipc_rpc_reply_to_caller` 统一 nest/具名回复。
+
+**Residual（aarch64）**: 少数跑次在测例之间挂死（getdents PASS 后未进下一测）或 `munmap` 内核页错（FAR 像用户 VA 进 `ref_get`）。未关；继续盯 unreachable IPC / MM。
+
+---
+
+## 2026-12-16 — `/disk` run_all intermittent closed (virtio poll + nest cookie)
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` ×15 continuous | **15/15** `pass=53 fail=0` | **15/15** `pass=53 fail=0` |
+| Singles ×5 (`getpid,brk,mmap,dup2,execve,clone,close,test_futex_basic`) | **40/40** | **40/40** |
+| CMDLINE | `sh /disk/tests/run_all.sh` | 同左 |
+| SMP | 4 | 4 |
+
+**Root cause**: virtio-blk irq `wait_buf` could wedge the blk leaf on missed wake → FAT nest→blk LOOKUP/READ never resumed (unreachable IPC). Also hardened nest cookie SMP uniqueness + peer-table fail-closed.
+
+**Fix**: bounded `wait_buf`; virtio-blk keeps **poll completion** (`irq_mode` off); nest cookie `atomic64_fetch_inc`; no peer-slot steal; nest reply transfer bounded + orphan peer clear. Pattern Log 2026-12-16.
+
+---
+
+## 2026-12-15 — Disk D0–D3：FAT nest→blk + `/disk` `run_all`
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`**（~8s） | **`pass=53 fail=0`** |
+| CMDLINE | `sh /disk/tests/run_all.sh`（默认） | 同左 |
+| Rootfs | cpio = busybox `/`；测例在 **FAT `disk.img` → `/disk/tests`** | 同左 |
+| SMP | 4 | 4 |
+| Shutdown | clean `KERNEL: System halted.` | 同左 |
+
+**compat 变更（本 gate）**: FAT nest→blk；per-job 多槽窗口。**Page cache（2026-12-15 续）**: ensure 仅 KVA；FAT 经 private `fill_owned` + `try_publish`；coop `try_read` hit-only。**Boot（同日续）**: FAT 镜像用 direct virtio，`vfs_fat32_boot_io_done` 后再让 blk 进 coop；`boot_ready` 前对 blk 做 sector ping。见 Pattern Log 2026-12-15。
+
+**注**: 先前 x86「卡在 futex」是并发 qemu / `LOG=true` 污染；干净单实例全过。  
+**再测（同日夜）**: aarch64 单测例 ×5 = **30/30**；`run_all` 连续重跑仍偶发（约 4/10）。**已由 2026-12-16 节关闭。**
 
 ---
 
@@ -234,6 +287,6 @@ WNOHANG subtest: both use `WNOHANG returned 0` → blocking wait → `Child exit
 
 - Roadmap: [`SYSCALLS.md`](SYSCALLS.md)
 - Signal detail: [`SIGNAL_IMPLEMENTATION_STATUS.md`](SIGNAL_IMPLEMENTATION_STATUS.md)
-- wait4 detail: [`WAIT4_IMPLEMENTATION_STATUS.md`](WAIT4_IMPLEMENTATION_STATUS.md)
+- wait4 detail: [`archive/WAIT4_IMPLEMENTATION_STATUS.md`](archive/WAIT4_IMPLEMENTATION_STATUS.md)
 - test_cookie / fork: [`BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) §B
 - Decisions: [`../ai/DECISIONS.md`](../ai/DECISIONS.md)

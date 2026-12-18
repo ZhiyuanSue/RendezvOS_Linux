@@ -12,9 +12,9 @@
 |------|------|
 | **Demo（导师）** | QEMU 串口跑 `/bin/ls`（static busybox） |
 | **Regression** | 52/52 via **initramfs** + busybox `run_all`（`user.json` filesystem/busybox） |
-| **长期** | initramfs 作为 **只读根文件系统** 长期存在；磁盘镜像 / virtio-blk 为可选 Phase 4.5 |
+| **长期** | initramfs 作为 **只读根（rescue / 瘦 bootstrap）** 长期存在；测例与大 payload 外置到 **disk image**（提案见 [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)） |
 
-**不做（第一版）**: virtio-blk 驱动、ext2、动态链接、`mount` 完整语义、vDSO。
+**第一版已不做 / 已过期表述**: 当年「不做 virtio」仅约束 Phase 4 bootstrap。**现行下一刀**以 [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md) 为准（virtio-blk **轮询** + FAT32；确认前不写驱动）。仍非目标：ext2、完整 `mount` 语义、vDSO、动态链接。
 
 ---
 

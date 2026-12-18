@@ -29,7 +29,7 @@ static inline void linux_init_bsp_mark_done(bool *done)
         *done = true;
 }
 
-/* VFS server + storage backend IPC threads (see servers/fs/). */
+/* VFS server + storage backend IPC threads (see servers/README.md). */
 #if defined(NR_CPUS) && (NR_CPUS > 1)
 #define VFS_SERVICE_CPU_ID 1u
 #else

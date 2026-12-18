@@ -56,7 +56,7 @@
 - static busybox + applet symlink（`/bin/ls` → busybox）
 - **首次进用户**仍用 Path B（glibc 要 auxv/栈）；栈注入放在 append.`init` bootstrap
 - 小修：pathname 逐字节读、aarch64 busybox `stat`、wait4 vs SIGCHLD、COW/PTE、`MEM_SIZE=512M` 等
-- **VFS 定长 BSS / 栈上大数组** → `vfs_slice_table`（[`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md)，2026-07-27），否则 busybox/多测例容易炸栈或撑爆表
+- **VFS 定长 BSS / 栈上大数组** → `vfs_slice_table`（[`archive/VFS_DYNAMIC_STORAGE.md`](archive/VFS_DYNAMIC_STORAGE.md)，2026-07-27），否则 busybox/多测例容易炸栈或撑爆表
 
 **目的**：验证「能跑真实用户态程序」，而不只是 musl 小测例。
 

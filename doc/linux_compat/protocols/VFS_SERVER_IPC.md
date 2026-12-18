@@ -2,13 +2,13 @@
 
 实现文件：
 
-- `servers/fs/vfs_server.c` — **control + data**（`ipc_rpc_cd_*`）；control 衍生 data 后阻塞听 `vfs_listen`，`ipc_system_deliver_to` 转发
-- `servers/fs/vfs_coop*.c` — data 平面 handler / nested park
-- `servers/fs/vfs_backend_ipc.c` — leaf backends：`ipc_rpc_coop_server_loop`
+- `servers/vfs/vfs_server.c` — **control + data**（`ipc_fsm_*`）；control 衍生 data 后阻塞听 `vfs_listen`，`ipc_system_deliver_to` 转发
+- `servers/vfs/vfs_fsm_*.c` — data 平面 FSM（见 [`VFS_FSM.md`](VFS_FSM.md)）
+- `servers/vfs/vfs_backend_ipc.c` — leaf：FSM 用 `nest_tx`；纯同步 leaf（cpio/ramfs）仍 `ipc_rpc_coop_server_loop`
 - `linux_layer/fs/fs_ipc.c` — `vfs_ipc_request_response`
 - `include/linux_compat/fs/vfs_protocol.h` — opcode / TLV
 - **fd 模型**: [`FD_TABLE.md`](../FD_TABLE.md)
-- **运行时形态**: [`IPC_RPC_FRAMEWORK.md`](IPC_RPC_FRAMEWORK.md)
+- **运行时形态**: [`FSM_SERVER.md`](FSM_SERVER.md) · [`IPC_RPC_FRAMEWORK.md`](IPC_RPC_FRAMEWORK.md)
 
 ---
 
@@ -17,12 +17,14 @@
 ```text
 用户 syscall (linux_layer)
   → send_msg(vfs_listen) ──► vfs_control ──ipc_system_deliver_to──► vfs_data
-       reply port ◄── try_send / reply ◄── coop jobs / nest @n ◄── leaf backends
+       reply port ◄── try_send / reply ◄── FSM jobs / nest @n ◄── leaf backends
 ```
 
 - **pid**：从 `vfs_cli_<pid>` 解析，用于 user 内存访问；**不再**做 server 侧 fd 表索引。
 - **序列化真源**：data 线程单飞跑 namespace/handle（表无内部锁）；control 只做会合与转发。
-- Nested **request** → backend listen port；nested **reply** → transfer 到 data inbox（`@n`）。
+- Nested **request** → backend listen port；nested **reply** → transfer 到 data inbox（`@n` / `VFS_MSG_BE_DONE`）。
+
+等待面 backend（blk / fat）与 VFS 同为 FSM；见 [`BLKDEV_FSM.md`](BLKDEV_FSM.md) / [`FAT32_FSM.md`](FAT32_FSM.md)。
 
 ---
 
@@ -49,6 +51,7 @@
 
 ## 3. 相关文档
 
+- [`VFS_FSM.md`](VFS_FSM.md) — 等待面 / kind / step
 - [`FD_TABLE.md`](../FD_TABLE.md)
 - [`VFS_IMPLEMENTATION_STATUS.md`](../VFS_IMPLEMENTATION_STATUS.md)
 - [`IPC_RPC_FRAMEWORK.md`](IPC_RPC_FRAMEWORK.md)

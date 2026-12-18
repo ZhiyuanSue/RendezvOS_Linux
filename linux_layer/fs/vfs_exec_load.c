@@ -255,7 +255,7 @@ i64 linux_vfs_read_file_slice(VSpace *vs, const char *path,
 
 out_drop_partial_page:
         if (page) {
-                alloc->m_free(alloc, (void *)page);
+                alloc->m_free(alloc, (void*)page);
         }
 out_unmap:
         if (scratch) {

@@ -137,8 +137,36 @@ config_tc=n
 EOF
 }
 
+# List applets from a (possibly cross) busybox binary without requiring
+# native exec of the target ELF.
+busybox_list_applets() {
+	local bb_bin="$1"
+	local out=""
+
+	if out="$("$bb_bin" --list 2>/dev/null)"; then
+		printf '%s\n' "$out"
+		return 0
+	fi
+	# Cross-built ELF on host: try qemu-user.
+	case "${ARCH}" in
+	aarch64)
+		if command -v qemu-aarch64 >/dev/null 2>&1; then
+			qemu-aarch64 "$bb_bin" --list 2>/dev/null && return 0
+		fi
+		;;
+	riscv64)
+		if command -v qemu-riscv64 >/dev/null 2>&1; then
+			qemu-riscv64 "$bb_bin" --list 2>/dev/null && return 0
+		fi
+		;;
+	esac
+	return 1
+}
+
 install_busybox_applets() {
 	local bb_bin="$1"
+	local applet
+	local list
 
 	mkdir -p "$ROOTFS_DIR/bin"
 	install -m 755 "$bb_bin" "$ROOTFS_DIR/bin/busybox"
@@ -152,7 +180,12 @@ install_busybox_applets() {
 		done
 
 		if [[ "${BUSYBOX_FULL}" == "1" ]]; then
-			for applet in $(./busybox --list); do
+			list="$(busybox_list_applets ./busybox)" || list=""
+			if [[ -z "$list" ]]; then
+				echo "WARNING: cannot list busybox applets for ARCH=${ARCH}; using minimal set" >&2
+				list="ls sh ash cat echo pwd true false test mkdir mount umount readlink stat ln cp mv rm clear uname env sleep sed"
+			fi
+			for applet in $list; do
 				if [[ "$applet" == "busybox" ]]; then
 					continue
 				fi

@@ -148,16 +148,15 @@ compat **假定** core 已提供下列机制；**不要求** core 理解 Linux�
 | **P0 审核** | 调度 + `current_vspace` 不变式（user 切换才换 AS；teardown 不卸 leftover） | M1–M4 | 见 `EXIT_CLEAN` / `task-thread.md` |
 | **P0 审核** | `clone_vspace` + COW 缺页路径 | M1–M3 | 标志在 `linux_copy_vspace` |
 | **P1** | SMP：`arch_tlb_invalidate_vspace_page` + 可选 `vspace_quiesce` 辅助 | M4 | 停线程政策仍在 compat |
-| **P2** | **线程睡眠/唤醒原语**（非 port，如按用户态地址键 wait/wake） | M3 | `futex`/`pthread` 语义 |
+| **P2** | ~~独立 waitqueue~~ → **已用 anon port + `should_block_hook`** 做 futex | M3 | 见 DECISIONS 2026-12-03；勿再提 core waitqueue |
 | **P2** | **单调时钟 + 定时唤醒**（`clock_gettime`/`nanosleep`） | M3+ | syscall 表 |
 | **暂缓** | ~~`cancel_ipc`~~ **已拒绝**；可取消等待 → `ipc_try_send_msg` | — | timer / EINTR 协议 |
 
-**futex 路线（二选一，维护者拍板）：**
+**futex 路线（已拍板，2026-12-03）：**
 
-1. **core 薄 waitqueue**：`thread_block_on(key)` / `thread_wake_on(key)` + schedule。  
-2. **compat 自建**：仅用 `thread_set_status` + 哈希表 + `schedule`（core 零改动，compat 复杂度高）。
+在 **core v0.1.0 已有** 的匿名 port + `should_block_hook`（`20` §6.8）上做 compat：waiter **嵌入** `Message_Port_t`，WAIT=`recv_msg`，WAKE=`ipc_system_try_deliver`。**不**新加 core waitqueue；**不**裸 `thread_set_status` 冒充阻塞。
 
-未拍板前，M3 测例不承诺完整 glibc pthread。
+见 [`doc/ai/DECISIONS.md`](../ai/DECISIONS.md) 同日条目。PRIVATE WAIT/WAKE/**timeout** 已落地；完整 glibc pthread / shared / requeue 仍分阶段。存储：[`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)（提案）。
 
 ---
 
@@ -191,7 +190,7 @@ compat 侧审查：以 [`SYSCALLS.md`](SYSCALLS.md) 阶段 + [`USER_TESTS.md`](U
 
 | 文档 | 状态 |
 |------|------|
-| [`CORE_MODIFICATION_STRATEGY.md`](CORE_MODIFICATION_STRATEGY.md) | **过时**（如 `copy_vspace`）；新策略以 **本文 §4–§5** 为准 |
+| [`archive/CORE_MODIFICATION_STRATEGY.md`](archive/CORE_MODIFICATION_STRATEGY.md) | **已归档**；新策略以 **本文 §4–§5** 为准 |
 | [`CORE_MODIFICATION_BRK_FIX.md`](CORE_MODIFICATION_BRK_FIX.md) | 专项记录，保留 |
 | core 内评估/评分类草稿 | **不维护**；compat 不以之为准 |
 

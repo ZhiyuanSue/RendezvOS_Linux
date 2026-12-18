@@ -45,5 +45,6 @@
 
 #define LINUX_ESRCH  3
 #define LINUX_ENOSYS 38
+#define LINUX_ETIMEDOUT 110
 
 #endif

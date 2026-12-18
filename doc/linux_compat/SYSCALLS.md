@@ -1,11 +1,14 @@
 # Syscall 实现路线图
 
-## 🎯 阶段总览
+> **Purpose（N 类）**: 按 Phase 罗列 syscall **目录**；不是「下一刀」真源。  
+> **下一刀**: [`NEXT_PLAN.md`](NEXT_PLAN.md) · **进度索引**: [`PROGRESS.md`](PROGRESS.md) · **盘主线**: [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)
 
-> **📅 2026-04-25**: Phase 1 已完成！详见 [Phase 1 总结文档](archive/PHASE1_SUMMARY.md)  
-> **📅 2026-05-19**: Phase 2 **cross-arch gate** — x86_64 + aarch64 52/52; 见 [`CROSS_ARCH_VERIFICATION_LOG.md`](CROSS_ARCH_VERIFICATION_LOG.md)  
-> **📅 2026-06-13**: Phase 2E + 3.5 + core DAIF/sleep — 双架构 52/52；time #16–#20 PASS；**下一步 Phase 4 VFS**  
-> **追溯索引**: [`PROGRESS.md`](PROGRESS.md) — 当前缺口与文档链
+## 阶段总览
+
+> **📅 2026-04-25**: Phase 1 完成 — [archive/PHASE1_SUMMARY.md](archive/PHASE1_SUMMARY.md)  
+> **📅 2026-05-19**: Phase 2 cross-arch gate — [`CROSS_ARCH_VERIFICATION_LOG.md`](CROSS_ARCH_VERIFICATION_LOG.md)  
+> **📅 2026-06-13**: Phase 2E + 3.5 time 基线  
+> **📅 2026-12**: Phase 4 busybox 基线已达成；Phase 5 = 盘/FAT（见 NEXT_PLAN），勿再写「下一步 Phase 4」
 
 | 阶段 | 状态 | 目标 | 主要syscall |
 |------|------|------|-------------|
@@ -18,7 +21,7 @@
 | **Phase 3** | ⚠️ 够用有债 | 程序执行 | execve（VFS ELF + argv/auxv；envp/de_thread/shebang 仍缺） |
 | **Phase 3.5** | ✅ **完成** | 时间 | gettimeofday, nanosleep, times(stub), clock_gettime, uname |
 | **Phase 4** | ✅ **busybox 基线** | 文件系统 | open/read/…、pipe、mount、目录类、VFS cd+leaf RPC |
-| **Phase 5** | 📋 **当前主线** | M3 能力 | 测例驱动：futex / socket 等（pipe、prlimit **已接线**） |
+| **Phase 5** | 🔧 **进行中** | M3 + 存储 | futex ✅；盘 **D0–D3 ✅**（[`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)）；M3 其它仍开 |
 
 ## 目标和策略
 
@@ -176,7 +179,7 @@ After Phase 2 proc/signal/wait work, record **paired** runs here:
 
 ## ✅ Phase 3.5：时间（已完成）
 
-**计划**: [`TIME_SUBSYSTEM_PLAN.md`](TIME_SUBSYSTEM_PLAN.md)  
+**计划（归档）**: [`archive/TIME_SUBSYSTEM_PLAN.md`](archive/TIME_SUBSYSTEM_PLAN.md)  
 **完成**: 2026-06（compat-only）
 
 | Syscall | 测例 # | 状态 |
@@ -202,14 +205,14 @@ After Phase 2 proc/signal/wait work, record **paired** runs here:
 
 ---
 
-## 📋 Phase 5：M3 / 高级功能（当前主线）
+## 🔧 Phase 5：M3 / 高级功能（进行中）
 
-**以测例卡住点选刀**（见 [`NEXT_PLAN.md`](NEXT_PLAN.md)）：
+见 [`NEXT_PLAN.md`](NEXT_PLAN.md)。
 
-| 勿再标「待做代表」 | 真实空白（抽样） |
-|--------------------|------------------|
-| `pipe`/`pipe2`、多数 FS | **`socket`/`socketpair`**（仅 NR） |
-| `prlimit64`（stub 语义） | **futex** 完整 wait/wake |
+| 已有 | 下一缺口 |
+|------|----------|
+| `pipe`/`pipe2`、多数 FS、`prlimit64` stub | **`socket`/`socketpair`**（仅 NR） |
+| futex PRIVATE WAIT/WAKE/**timeout**（嵌入 anon port + timer） | futex shared / requeue；shm/msgq |
 | uid/gid get/set 接线 | shm/msgq；动态链接 / `PT_INTERP` |
 
 更多 arch（riscv64 等）、UART server → 额外项。缺口汇总：[`PROGRESS.md`](PROGRESS.md)。

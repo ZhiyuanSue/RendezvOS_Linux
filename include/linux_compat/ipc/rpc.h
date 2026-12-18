@@ -14,15 +14,35 @@
 #include <rendezvos/task/thread.h>
 
 /*
- * Compat RPC / server runtime on core IPC (send/recv/try/transfer/system_deliver).
+ * Compat RPC / server runtime on core IPC
+ * (send/recv/try/transfer/system_deliver/kmsg/thread inbox).
  *
- * Server shapes (no per-message OS worker pool):
+ * ========================================================================
+ * MANDATORY: FSM (state-machine) kernel Server
+ * Canonical write-up: doc/linux_compat/protocols/IPC_RPC_FRAMEWORK.md §顶栏
+ * ========================================================================
+ *
+ * Call chain example: user thread → VFS → FS → block driver.
+ * - User thread (sync syscall) MAY block waiting for a reply.
+ * - Any Server that must wait for an event (callee reply, device I/O, …)
+ *   MUST run as a state machine: control thread (callee registration) +
+ *   data thread (single inbox loop). Caller requests and callee replies are
+ *   equal inbox messages; discriminate by opcode/layout only. To wait, encode
+ *   resume point + context into the outbound message, send without blocking,
+ *   then handle the next inbox message. Pure in-memory paths (e.g. cpio) that
+ *   never wait are exempt from the FSM wait discipline.
+ * - Data thread must NOT block in recv_msg(reply) or unbounded device wait.
+ * - Device leaf: IRQ → kmsg to data inbox (same dispatch as caller reqs).
+ * - Design message meanings and payload layouts first; many send breakpoints
+ *   ⇒ explicit FSM states. See fsm_server.h / protocols/FSM_SERVER.md.
+ *
+ * Transitional APIs (no per-message OS worker pool):
  *   ipc_server_coop_loop      — one-way listen
  *   ipc_rpc_coop_server_loop  — request–reply, single listen thread (leaf)
  *   ipc_rpc_cd_*              — request–reply, control listen + data inbox
  *
- * Nested: request = port try_send; reply = nest token + transfer/deliver to
- * the nest-caller thread (data plane drains inbox).
+ * Nested (current): request = port try_send; reply = nest token + transfer
+ * to the nest-caller thread (data plane drains inbox). Align with FSM above.
  */
 
 #define IPC_RPC_RESP_OPCODE_DEFAULT 0u
@@ -190,6 +210,38 @@ u64 ipc_rpc_nest_token_cookie(const char* name);
 
 /* Leaf → nest caller: enqueue + ipc_transfer_message (peer drains inbox). */
 bool ipc_rpc_nest_reply_transfer(Thread_Base* peer, u64 cookie, i64 result);
+
+/*
+ * Finish a leaf/FSM job toward its caller: @reply is either @n<cookie> (nest
+ * transfer) or a named reply port (ipc_rpc_send_reply). Returns false only on
+ * hard failure (missing reply / nest transfer fail / send_reply fail).
+ */
+bool ipc_rpc_reply_to_caller(u32 module, u32 resp_opcode, const char* resp_fmt,
+                             const char* reply, i64 result);
+
+/* Peer that issued nested_call for @cookie (registered at nest send). */
+Thread_Base* ipc_rpc_nest_peer_lookup(u64 cookie);
+
+/*
+ * FSM nested call (no coop job). Caller thread is the nest peer; completion
+ * arrives as IPC_RPC_NEST_RESP_OPCODE on the caller's inbox.
+ * - start: allocate cookie, register peer, enqueue + try_send
+ * - retry_send: finish a queued try_send after AGAIN
+ * - clear: drop peer registration / abandon
+ */
+typedef struct ipc_rpc_nest_tx {
+        u64 cookie;
+        char token[PORT_NAME_LEN_MAX];
+        char server[PORT_NAME_LEN_MAX];
+        bool queued; /* payload waiting on named_port_try_send */
+} ipc_rpc_nest_tx_t;
+
+error_t ipc_rpc_nest_tx_start(ipc_rpc_nest_tx_t* tx, const char* server_port,
+                              u32 opcode, const char* fmt, ...);
+error_t ipc_rpc_nest_tx_retry_send(ipc_rpc_nest_tx_t* tx);
+void ipc_rpc_nest_tx_clear(ipc_rpc_nest_tx_t* tx);
+bool ipc_rpc_nest_resp_decode(const kmsg_t* km, u64* cookie_out,
+                              i64* result_out);
 
 error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
                                     const char* server_port_name,

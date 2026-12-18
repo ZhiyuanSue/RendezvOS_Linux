@@ -1,100 +1,130 @@
 # Linux 兼容层设计文档
 
-在 **方案 A（混合内核）** 下，以 [`linux_layer/`](../../linux_layer/) 实现 Linux syscall 语义；**不侵入 [`core/`](../../core/)**。
+在 **方案 A（混合内核）** 下，以 [`linux_layer/`](../../linux_layer/) / [`servers/`](../../servers/) 实现 Linux 语义；**不侵入 [`core/`](../../core/)**。
 
-**如何使用 core（API/调用顺序）：** 仅 [`core/docs/v0.1/full/`](../../core/docs/v0.1/full/README.md)（及历史入口 `USING_CORE.md` 若仍存在）；本目录不维护 core 使用说明。
-
-**core 版本钉扎：** 本仓库以 git submodule `core/` 依赖 RendezvOS；**兼容层开发以 tag `v0.1.0` 为准**（机制冻结点）。日常：
-
-```bash
-git submodule update --init core
-cd core && git checkout v0.1.0   # 注解 tag → commit c692cdb…
-cd .. && # 构建：make ARCH=… config && make user && make build
-```
-
-父仓库应记录对应的 submodule gitlink（`git add core` 后提交），使他人 `submodule update` 即落到同一 commit。IPC 等调用只使用 `core/include/rendezvos/ipc/*.h` 与 `v0.1/full/04-IPC/` 文档中的原语语义，禁止自造收发步骤。
-
-**仓库文档总入口：** [`doc/README.md`](../README.md)
+**Core 用法：** 只查 [`core/docs/v0.1/full/`](../../core/docs/v0.1/full/README.md)。  
+**Core 钉扎：** submodule tag **`v0.1.0`**（其上小修见 `doc/ai/DECISIONS.md` / core evolution）。改 core 须提案。  
+**仓库总入口：** [`doc/README.md`](../README.md)
 
 ---
 
-## 必读（canonical）
+## Live 文档逻辑（硬规则）
 
-| 文档 | 内容 |
+每份 **live 正文**必须落在下面 **恰好一类**。放不进去 → **归档或删除**（见 [`archive/README.md`](archive/README.md) §3）。
+
+| 类 | 问题它回答 | 真源文件 |
+|----|------------|----------|
+| **N 导航** | 现在读哪、阶段到哪、下一刀是什么 | 本节下表 |
+| **P 政策/架构** | 目标、边界、目录、数据模型、风格 | 本节下表 |
+| **W 协议** | port 名、opcode、会合顺序 | [`protocols/`](protocols/README.md) |
+| **L 活跃方案** | **尚未做完**的主线设计 | 盘/FAT 等 |
+| **S 子系统状态** | 已落地多少、**还剩哪些缺口** | `*_STATUS` / VFS 演进 |
+| **B 启动与测例** | rootfs、boot 叙事、用户测例怎么跑 | 本节下表 |
+| **E 证据** | 双架构跑过什么（只追加） | verification log |
+
+**不放进 live 的：** 完成报告、过时提案、bugfix 考古、已被协议/STATUS 取代的长设计评审 → [`archive/`](archive/README.md)（时间线 + 主题双索引）。
+
+根目录 3 行 `Moved` stub **不是** live 正文，只防断链。
+
+---
+
+## N — 导航
+
+| 文档 | 职责 |
 |------|------|
-| [`PROGRESS.md`](PROGRESS.md) | **进展索引**：阶段状态、缺口、文档追溯链；**§8 未提交工作区盘点** |
-| [`GOALS_AND_CORE_CONTRACT.md`](GOALS_AND_CORE_CONTRACT.md) | **总目标、compat 政策、对 core 契约、维护者审阅包** |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | 边界、数据流、IPC vs 直接调 core |
-| [`CODE_STRUCTURE.md`](CODE_STRUCTURE.md) | **目录与模块职责（现行）** |
-| [`FILE_LOADING.md`](FILE_LOADING.md) | **page_slice 统一文件加载（CPIO / IPC / embedded）** |
-| [`DATA_MODEL.md`](DATA_MODEL.md) | 进程/线程、`pid`/`tid`、登记簿 |
-| [`APPEND_HOOKS.md`](APPEND_HOOKS.md) | **append 生命周期 hook（init/copy/fini）** |
-| [`SYSCALLS.md`](SYSCALLS.md) | **实现顺序**与文件清单 |
-| [`MM_AND_COW.md`](MM_AND_COW.md) | Radix 虚存真源、COW、页故障 |
-| [`protocols/README.md`](protocols/README.md) | **通信协议合集入口**（port / RPC / exit-clean / VFS） |
-| [`PORT_NAMING.md`](protocols/PORT_NAMING.md) | **全局 port 注册表命名约定**（`service` + `cpu` + worker / `cli`） |
-| [`IPC_RPC_FRAMEWORK.md`](protocols/IPC_RPC_FRAMEWORK.md) | RPC / one-way server 模板 |
-| [`EXIT_CLEAN.md`](protocols/EXIT_CLEAN.md) | **exit / wait4 / clean_server 权威协议** |
-| [`WAIT_AND_SIGCHLD.md`](protocols/WAIT_AND_SIGCHLD.md) | **wait4 ↔ SIGCHLD ↔ Layer B**（与 EXIT_CLEAN 配套） |
-| [`../ai/IPC_MESSAGE.md`](../ai/IPC_MESSAGE.md) | kmsg envelope、TLV、reply port `t` |
-| [`../../include/linux_compat/ipc/clean_protocol.h`](../../include/linux_compat/ipc/clean_protocol.h) | clean_server opcodes（协议见 EXIT_CLEAN） |
-| [`SYSCALL_USER_RETURN_AND_EXECVE.md`](SYSCALL_USER_RETURN_AND_EXECVE.md) | Path A 返回、exec 接线 |
-| [`SIGNAL_IMPLEMENTATION_STATUS.md`](SIGNAL_IMPLEMENTATION_STATUS.md) | 信号实现状态（持续更新） |
-| [`EXECVE_IMPLEMENTATION_STATUS.md`](EXECVE_IMPLEMENTATION_STATUS.md) | execve 实现状态（Phase 3） |
-| [`TIME_SUBSYSTEM_PLAN.md`](TIME_SUBSYSTEM_PLAN.md) | 时间子系统计划（Phase 3.5） |
-| [`CROSS_ARCH_VERIFICATION_LOG.md`](CROSS_ARCH_VERIFICATION_LOG.md) | 双架构配对验证日志 |
-| [`SIGNAL_DELIVERY_TRAP_PATHS.md`](SIGNAL_DELIVERY_TRAP_PATHS.md) | trap 路径投递 |
-| [`IPC_BASED_SIGNAL_DESIGN.md`](IPC_BASED_SIGNAL_DESIGN.md) | IPC 辅助 vs pending（勿用信号服务器替代 trap） |
-| [`VFS_SERVER_IPC.md`](protocols/VFS_SERVER_IPC.md) | vfs_server 协议 |
-| [`VFS_ARCHITECTURE.md`](VFS_ARCHITECTURE.md) | **VFS 三层、Linux 对齐、演进与验证门** |
-| [`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md) | **Phase 4 live：已写什么 / RPC 表 / 缺口** |
-| [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md) | **VFS 演进待办（树 / page cache / mount / 权限）** |
-| [`DIRECTORY_PHASE.md`](DIRECTORY_PHASE.md) | chdir/openat/getdents 历史方案（**已落地**；live → VFS status / EVOLUTION） |
-| [`FILE_LOADING.md`](FILE_LOADING.md) | page_slice 统一文件加载（CPIO / IPC / embedded） |
-| [`INITRAMFS_PLAN.md`](INITRAMFS_PLAN.md) | cpio initramfs 方案 |
-| [`BOOT_PATH_EVOLUTION.md`](BOOT_PATH_EVOLUTION.md) | **启动路径演进叙事**（incbin 测例 → cpio → busybox → `run_all` → 正规 PID1） |
-| [`NEXT_PLAN.md`](NEXT_PLAN.md) | **下一步（对 core v0.1.0 + 代码）**：M3/Phase 5 主线；Phase 3 债按需；UART 额外项 |
-| [`archive/BUSYBOX_BOOT_DEFERRALS.md`](archive/BUSYBOX_BOOT_DEFERRALS.md) | ~~busybox 妥协 live 清单~~ → **已归档**（2026-08-09） |
-| [`VFS_DYNAMIC_STORAGE.md`](VFS_DYNAMIC_STORAGE.md) | **VFS page_slice 可增长表（S0–S3 已落地）** |
-| [`ROOTFS.md`](ROOTFS.md) | **rootfs/ 目录、Git 策略、fixtures vs generated** |
+| [`NEXT_PLAN.md`](NEXT_PLAN.md) | **当前排队**（最短入口） |
+| [`PROGRESS.md`](PROGRESS.md) | 阶段总览、缺口索引、工作区盘点 |
+| [`SYSCALLS.md`](SYSCALLS.md) | 分 Phase 的 syscall **目录/路线图**（当前刀看 NEXT_PLAN，不看本文顶栏旧日期） |
+
+---
+
+## P — 政策与架构
+
+| 文档 | 职责 |
+|------|------|
+| [`GOALS_AND_CORE_CONTRACT.md`](GOALS_AND_CORE_CONTRACT.md) | 总目标、compat 政策、对 core 契约 |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | 分层、IPC vs 直调 core |
+| [`CODE_STRUCTURE.md`](CODE_STRUCTURE.md) | 源码目录与模块职责 |
+| [`DATA_MODEL.md`](DATA_MODEL.md) | 进程/线程/登记簿概念 |
+| [`APPEND_HOOKS.md`](APPEND_HOOKS.md) | append 生命周期 hook |
+| [`MM_AND_COW.md`](MM_AND_COW.md) | 兼容层虚存策略（radix/COW；机制细节在 core docs） |
+| [`LINUX_COMPAT_CODING_STYLE.md`](LINUX_COMPAT_CODING_STYLE.md) | 编码规范 |
+| [`FILE_LOADING.md`](FILE_LOADING.md) | page_slice 统一加载路径（跨 exec/VFS） |
+| [`FD_TABLE.md`](FD_TABLE.md) | per-pid fd 表定稿 |
+| [`STDIO_SHIM.md`](STDIO_SHIM.md) | console + fd0/1/2 语义 |
+
+---
+
+## W — 协议（`protocols/`）
+
+权威 wire / 会合规则。入口：[`protocols/README.md`](protocols/README.md)。
+
+含：`PORT_NAMING`、`IPC_RPC_FRAMEWORK`、`EXIT_CLEAN`、`WAIT_AND_SIGCHLD`、`VFS_SERVER_IPC`、`THREAD_AND_VSPACE`。  
+（`protocols/IPC_CAPABILITIES.md` 仅为指回 core 的短 stub。）
+
+信封/TLV：[`doc/ai/IPC_MESSAGE.md`](../ai/IPC_MESSAGE.md)。
+
+---
+
+## L — 活跃方案（未完成主线）
+
+| 文档 | 职责 |
+|------|------|
+| [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md) | 盘 + virtio + FAT：分层、阶段缺口、后置项 |
+
+（新开大主线时：新开一篇 L 类方案，并在 `NEXT_PLAN` / `PROGRESS` 挂链；**不要**把已完成方案留在 L。）
+
+---
+
+## S — 子系统状态（仍有缺口或持续演进）
+
+| 文档 | 职责 |
+|------|------|
+| [`SIGNAL_IMPLEMENTATION_STATUS.md`](SIGNAL_IMPLEMENTATION_STATUS.md) | 信号：已实现 / 缺口 |
+| [`SIGNAL_DELIVERY_TRAP_PATHS.md`](SIGNAL_DELIVERY_TRAP_PATHS.md) | 信号投递与 trap 返回（实施指南） |
+| [`EXECVE_IMPLEMENTATION_STATUS.md`](EXECVE_IMPLEMENTATION_STATUS.md) | execve 缺口（envp/de_thread 等） |
+| [`SYSCALL_USER_RETURN_AND_EXECVE.md`](SYSCALL_USER_RETURN_AND_EXECVE.md) | Path A 返回与 exec 接线 |
+| [`VFS_ARCHITECTURE.md`](VFS_ARCHITECTURE.md) | VFS 分层原则 |
+| [`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md) | VFS live 文件/RPC 索引 |
+| [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md) | VFS **待办**真源 |
 | [`RAMFS_AND_VFS_STORAGE.md`](RAMFS_AND_VFS_STORAGE.md) | ramfs/存储后端笔记 |
-| [`USER_TESTS.md`](USER_TESTS.md) | 用户态测例 |
-| [`STDIO_SHIM.md`](STDIO_SHIM.md) | console + fd 表（方案 B） |
-| [`FD_TABLE.md`](FD_TABLE.md) | **per-pid fd 表 + server handle（定稿）** |
-| [`LINUX_COMPAT_CODING_STYLE.md`](LINUX_COMPAT_CODING_STYLE.md) | 代码风格 |
+
+缺口已清空且无演进条目的 status → 迁 archive，只留协议或 PROGRESS 一行。
 
 ---
 
-## 参考（bugfix / 专项设计）
+## B — 启动与测例
 
-| 文档 | 内容 |
+| 文档 | 职责 |
 |------|------|
-| [`BUGFIX_MAP_INTERMEDIATE_PTE_FLAGS.md`](BUGFIX_MAP_INTERMEDIATE_PTE_FLAGS.md) | 中间页表项 flags |
-| [`BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) | fork 陈旧 user SP/TLS |
-| [`COPY_VSPACE_DESIGN.md`](COPY_VSPACE_DESIGN.md) | 地址空间复制 |
-| [`WAIT4_IMPLEMENTATION_STATUS.md`](WAIT4_IMPLEMENTATION_STATUS.md) | wait4 状态 |
-| [`CORE_MODIFICATION_STRATEGY.md`](CORE_MODIFICATION_STRATEGY.md) | 提议 core 变更策略 |
-| [`CORE_MODIFICATION_BRK_FIX.md`](CORE_MODIFICATION_BRK_FIX.md) | ~~brk / elf_init 传参~~（**已废弃**，见 APPEND_HOOKS） |
-
-与 **必读** 冲突时，以必读为准。
+| [`BOOT_PATH_EVOLUTION.md`](BOOT_PATH_EVOLUTION.md) | 启动路径**为何长这样**（叙事） |
+| [`INITRAMFS_PLAN.md`](INITRAMFS_PLAN.md) | cpio initramfs 方案定稿 |
+| [`ROOTFS.md`](ROOTFS.md) | `rootfs/` 目录与 Git 策略 |
+| [`USER_TESTS.md`](USER_TESTS.md) | 用户态测例编排 |
 
 ---
 
-## 已归档
+## E — 证据
 
-阶段报告、可行性分析、已被上述 canonical 文档取代的草稿 → [`archive/README.md`](archive/README.md)
+| 文档 | 职责 |
+|------|------|
+| [`CROSS_ARCH_VERIFICATION_LOG.md`](CROSS_ARCH_VERIFICATION_LOG.md) | 双架构配对验证（**只追加**） |
 
 ---
 
-## 协作规范
+## Redirect stubs（非 live）
 
-- 运行时不变式：[`doc/ai/INVARIANTS.md`](../ai/INVARIANTS.md)
-- 审查清单：[`doc/ai/AI_CHECKLIST.md`](../ai/AI_CHECKLIST.md)
+根上 `Moved` → `protocols/` 或 `archive/`：  
+`PORT_NAMING`、`IPC_RPC_FRAMEWORK`、`EXIT_CLEAN_PROTOCOL`、`VFS_SERVER_IPC`、`IPC_CAPABILITIES`、`DIRECTORY_PHASE`、`CORE_MODIFICATION_*`、`BUGFIX_*`、`COPY_VSPACE_DESIGN`、`IPC_BASED_SIGNAL_DESIGN`、`TIME_SUBSYSTEM_PLAN`、`WAIT4_IMPLEMENTATION_STATUS`、`VFS_DYNAMIC_STORAGE` 等。
 
-## 一致性说明
+---
 
-1. **虚存**：用户 VA 以 Radix 为真源（`MM_AND_COW.md`），不另建 Linux 式 VMA 链表。
-2. **wait/exit**：可先登记簿 + 锁，再迁入 `proc_coordinator` IPC（`ARCHITECTURE.md`）。
-3. **调 core**：热路径能直接调 radix/mm/调度则直接调；仅全局序列化用 server。
+## 协作
 
-更新文档时同步维护本 README 的 canonical / 参考 分区。
+- [`doc/ai/INVARIANTS.md`](../ai/INVARIANTS.md) · [`AI_CHECKLIST.md`](../ai/AI_CHECKLIST.md) · [`DECISIONS.md`](../ai/DECISIONS.md)
+
+## 一致性
+
+1. 虚存：Radix 真源（`MM_AND_COW.md`）。  
+2. 热路径能直调 core 则直调；全局序列化才用 server。  
+3. 盘主线：见 `NEXT_PLAN` / `DISK_FAT32_PLAN`（设备已通；真 leaf → FAT → 测例外置）。

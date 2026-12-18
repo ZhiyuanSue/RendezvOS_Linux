@@ -5,7 +5,7 @@
 相关文档：
 
 - [`SIGNAL_DELIVERY_TRAP_PATHS.md`](SIGNAL_DELIVERY_TRAP_PATHS.md) — 路径 A / 路径 B 总览
-- [`BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) — syscall 内 `ctx` 可能陈旧；与 **get** 不读 `ctx` 的原因
+- [`archive/BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](archive/BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) — syscall 内 `ctx` 可能陈旧；与 **get** 不读 `ctx` 的原因
 - [`doc/ai/INVARIANTS.md`](../ai/INVARIANTS.md) — `vspace_clear_user_mappings` 前置条件
 
 ---

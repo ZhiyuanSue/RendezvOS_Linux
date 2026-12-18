@@ -32,8 +32,19 @@
 /*
  * Kernel PID1 launcher:
  *   empty user task → linux_exec_replace_image("/init", argv) → drop to user
- * argv: core cmdline_ptr (QEMU -append / bootargs), else sh /tests/run_all.sh
+ * argv: core cmdline_ptr (QEMU -append / bootargs), else sh /disk/tests/run_all.sh
+ *
+ * SERVER_UT=1 → LINUX_COMPAT_SERVER_UT=1: after mount run servers_ut_run_all(),
+ * then poweroff (skip /init).
+ *
+ * x86 multiboot: QEMU prefixes the kernel image path in cmdline; drop that
+ * token. cmdline_ptr may also point into stomped multiboot RAM — empty then
+ * falls back to default (core durable copy still recommended).
  */
+
+#ifndef LINUX_COMPAT_SERVER_UT
+#define LINUX_COMPAT_SERVER_UT 0
+#endif
 
 extern volatile bool is_print_sche_info;
 extern VSpace root_vspace;
@@ -52,7 +63,7 @@ void linux_boot_notify_exit(i32 owner_cpu, u64 cookie, i64 exit_code)
 
 static const char *const linux_init_default_argv[] = {
         "sh",
-        "/tests/run_all.sh",
+        "/disk/tests/run_all.sh",
         NULL,
 };
 
@@ -60,9 +71,25 @@ static const char *const linux_init_default_argv[] = {
 static char linux_boot_cmdline_buf[4096];
 static const char *linux_boot_argv_ptrs[LINUX_EXEC_MAX_ARGS + 1];
 
+/* True if token looks like a multiboot/QEMU kernel image path, not /init argv. */
+static bool linux_boot_token_is_kernel_image(const char *tok)
+{
+        size_t len;
+
+        if (!tok || tok[0] != '/')
+                return false;
+        len = strlen(tok);
+        if (len >= 4 && !strcmp(tok + len - 4, ".bin"))
+                return true;
+        if (len >= 4 && !strcmp(tok + len - 4, ".elf"))
+                return true;
+        return false;
+}
+
 /*
  * Build argv for /init from core cmdline_ptr (space-separated tokens).
  * Returns argc (>= 1) and sets *@argv_out; on empty cmdline uses default.
+ * Drops a leading kernel-image path (x86 multiboot QEMU prefix).
  */
 static i64 linux_boot_resolve_argv(const char *const **argv_out)
 {
@@ -120,6 +147,21 @@ static i64 linux_boot_resolve_argv(const char *const **argv_out)
                 return 2;
         }
 
+        /* Multiboot cmdline: "<kernel.bin> sh /disk/tests/run_all.sh" */
+        if (argc >= 2 && linux_boot_token_is_kernel_image(linux_boot_argv_ptrs[0])) {
+                i64 j;
+
+                for (j = 0; j < argc - 1; j++)
+                        linux_boot_argv_ptrs[j] = linux_boot_argv_ptrs[j + 1];
+                argc--;
+                linux_boot_argv_ptrs[argc] = NULL;
+        }
+
+        if (argc == 0) {
+                *argv_out = linux_init_default_argv;
+                return 2;
+        }
+
         linux_boot_argv_ptrs[argc] = NULL;
         *argv_out = linux_boot_argv_ptrs;
         return argc;
@@ -166,9 +208,10 @@ static void linux_run_init_exec(void)
                 pr_error("[ LINUX BOOT ] init exec: bad argv\n");
                 goto hang;
         }
-        pr_info("[ LINUX BOOT ] exec /init argc=%lld argv0=%s\n",
+        pr_info("[ LINUX BOOT ] exec /init argc=%lld argv0=%s argv1=%s\n",
                 (long long)argc,
-                argv[0] ? argv[0] : "(null)");
+                argv[0] ? argv[0] : "(null)",
+                (argc >= 2 && argv[1]) ? argv[1] : "(none)");
 
         ret = linux_exec_replace_image(task,
                                        self,
@@ -337,20 +380,30 @@ static void *linux_boot_thread(void *arg)
         }
 
         linux_vfs_wait_backends_ready();
+        linux_vfs_try_mount_disk();
 
         is_print_sche_info = false;
-        pr_info("[ Linux compat ] Boot: exec /init (cmdline or default argv)\n");
-        if (linux_spawn_and_wait_init() != REND_SUCCESS) {
-                pr_error("[ Linux compat ] Boot: /init failed\n");
+
+        if (LINUX_COMPAT_SERVER_UT) {
+                extern int servers_ut_run_all(void);
+                int ut_rc = servers_ut_run_all();
+
+                if (ut_rc != 0) {
+                        pr_error("[ Linux compat ] server_ut reported failures\n");
+                }
         } else {
-                pr_info("[ Linux compat ] Boot: /init exited\n");
+                pr_info("[ Linux compat ] Boot: exec /init (cmdline or default argv)\n");
+                if (linux_spawn_and_wait_init() != REND_SUCCESS) {
+                        pr_error("[ Linux compat ] Boot: /init failed\n");
+                } else {
+                        pr_info("[ Linux compat ] Boot: /init exited\n");
+                }
         }
 
 #ifdef RENDEZVOS_ROOT_AUTO_POWEROFF
         pr_info("[ Linux compat ] Requesting shutdown\n");
         (void)rendezvos_request_poweroff();
 #endif
-
         return NULL;
 }
 

@@ -3,9 +3,9 @@
 **状态**：实施指南（Phase 2B）  
 **读者**：实现 `kill` / `rt_sigaction` / 信号投递的 `linux_layer` 与（必要时）`core` 维护者  
 **相关**：
-- [`IPC_BASED_SIGNAL_DESIGN.md`](IPC_BASED_SIGNAL_DESIGN.md) — IPC 仅作辅助，不可替代投递
 - [`SIGNAL_IMPLEMENTATION_STATUS.md`](SIGNAL_IMPLEMENTATION_STATUS.md) — 实现状态与缺口
-- [`BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) — syscall 内 fork 须 `arch_ctx_refresh`
+- [`archive/IPC_BASED_SIGNAL_DESIGN.md`](archive/IPC_BASED_SIGNAL_DESIGN.md) — 早期设计评审（IPC 仅辅助）
+- [`archive/BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](archive/BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) — syscall 内 fork 须 `arch_ctx_refresh`
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — 能直接调 core 则不用 IPC
 
 ---
@@ -49,7 +49,7 @@ flowchart TB
 
 - **层 A**：只改 `linux_proc_resource_t` / `linux_thread_append_t`（disposition、mask、pending），必要时 `thread_set_status` / `cancel_ipc`（与 `wait4`、EINTR 协调）。
 - **层 B**：在**当前线程**、**当前这条返回用户态的路径**上执行；不阻塞在 `recv_msg`。
-- **层 C**：复用现有 exit/wait IPC；见 [`IPC_BASED_SIGNAL_DESIGN.md`](IPC_BASED_SIGNAL_DESIGN.md)。
+- **层 C**：复用现有 exit/wait IPC；见 [`archive/IPC_BASED_SIGNAL_DESIGN.md`](archive/IPC_BASED_SIGNAL_DESIGN.md) 与 [`protocols/WAIT_AND_SIGCHLD.md`](protocols/WAIT_AND_SIGCHLD.md)。
 
 **core 变更原则**：仅当 x86/aarch64 重复逻辑过多时，可增加**极薄** arch 助手（例如「为当前 syscall 返回设置 user PC + user SP」），**不包含** Linux sigframe 布局。变更前需按仓库规范评审 `core/`。
 

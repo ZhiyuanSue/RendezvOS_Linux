@@ -9,7 +9,7 @@
 | Domain | Start here | Scope |
 |--------|------------|--------|
 | **Using core** | [`core/docs/README.md`](../core/docs/README.md) → [`v0.1/full/`](../core/docs/v0.1/full/README.md) | Public APIs, call patterns, MM/IPC/trap usage — **all “how to use core” docs live under `core/docs/v0.1/`** |
-| **Linux compat** | [`linux_compat/README.md`](linux_compat/README.md) | Syscall semantics, data model, VFS, signals |
+| **Linux compat** | [`linux_compat/README.md`](linux_compat/README.md) · next: [`linux_compat/NEXT_PLAN.md`](linux_compat/NEXT_PLAN.md) | Syscall / VFS / disk+virtio plans |
 | **AI / process** | [`ai/README.md`](ai/README.md) | Invariants, checklist, IPC wire format, tests |
 
 **Rule:** `core/docs/` does not describe the compat layer. Compat docs do **not** duplicate core usage guides.

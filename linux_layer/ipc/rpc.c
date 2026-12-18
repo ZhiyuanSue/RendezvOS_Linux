@@ -24,6 +24,7 @@
 #include <rendezvos/ipc/named_port.h>
 #include <rendezvos/mm/allocator.h>
 #include <rendezvos/smp/percpu.h>
+#include <rendezvos/sync/cas_lock.h>
 #include <rendezvos/task/thread.h>
 
 extern struct Port_Table* global_port_table;
@@ -837,10 +838,85 @@ static void ipc_rpc_coop_clear_send_owner(ipc_rpc_coop_queue_t* q,
         }
 }
 
+/*
+ * Nest reply peer table: leaf→leaf (and VFS→leaf) nest replies transfer to
+ * the thread that issued nested_call (not a hardcoded VFS data thread).
+ * cas_lock: short CS only (06-03); no schedule while held.
+ */
+#define IPC_RPC_NEST_PEER_SLOTS 64u
+static cas_lock_t ipc_rpc_nest_peer_lock;
+static atomic64_t ipc_rpc_nest_cookie_seq;
+static struct {
+        u64 cookie;
+        Thread_Base* peer;
+} ipc_rpc_nest_peers[IPC_RPC_NEST_PEER_SLOTS];
+
+/*
+ * Register nest reply peer. Fails if the table is full — never steals an
+ * in-use slot (silent overwrite → wrong peer → unreachable nest reply).
+ */
+static bool ipc_rpc_nest_peer_register(u64 cookie, Thread_Base* peer)
+{
+        u32 i;
+
+        if (!cookie || !peer)
+                return false;
+        lock_cas(&ipc_rpc_nest_peer_lock);
+        for (i = 0; i < IPC_RPC_NEST_PEER_SLOTS; i++) {
+                if (ipc_rpc_nest_peers[i].cookie == 0
+                    || ipc_rpc_nest_peers[i].cookie == cookie) {
+                        ipc_rpc_nest_peers[i].cookie = cookie;
+                        ipc_rpc_nest_peers[i].peer = peer;
+                        unlock_cas(&ipc_rpc_nest_peer_lock);
+                        return true;
+                }
+        }
+        unlock_cas(&ipc_rpc_nest_peer_lock);
+        return false;
+}
+
+static void ipc_rpc_nest_peer_clear(u64 cookie)
+{
+        u32 i;
+
+        if (!cookie)
+                return;
+        lock_cas(&ipc_rpc_nest_peer_lock);
+        for (i = 0; i < IPC_RPC_NEST_PEER_SLOTS; i++) {
+                if (ipc_rpc_nest_peers[i].cookie == cookie) {
+                        ipc_rpc_nest_peers[i].cookie = 0;
+                        ipc_rpc_nest_peers[i].peer = NULL;
+                        unlock_cas(&ipc_rpc_nest_peer_lock);
+                        return;
+                }
+        }
+        unlock_cas(&ipc_rpc_nest_peer_lock);
+}
+
+Thread_Base* ipc_rpc_nest_peer_lookup(u64 cookie)
+{
+        u32 i;
+        Thread_Base* peer = NULL;
+
+        if (!cookie)
+                return NULL;
+        lock_cas(&ipc_rpc_nest_peer_lock);
+        for (i = 0; i < IPC_RPC_NEST_PEER_SLOTS; i++) {
+                if (ipc_rpc_nest_peers[i].cookie == cookie) {
+                        peer = ipc_rpc_nest_peers[i].peer;
+                        break;
+                }
+        }
+        unlock_cas(&ipc_rpc_nest_peer_lock);
+        return peer;
+}
+
 static void ipc_rpc_coop_nested_clear(ipc_rpc_coop_job_t* job)
 {
         if (!job)
                 return;
+        if (job->nest_cookie)
+                ipc_rpc_nest_peer_clear(job->nest_cookie);
         job->nest_cookie = 0;
         job->nest_token[0] = '\0';
         job->nested_server[0] = '\0';
@@ -900,18 +976,55 @@ static bool ipc_rpc_format_nest_token(char* buf, size_t bufsize, u64 cookie)
         return true;
 }
 
+bool ipc_rpc_reply_to_caller(u32 module, u32 resp_opcode, const char* resp_fmt,
+                             const char* reply, i64 result)
+{
+        if (!reply || !reply[0])
+                return false;
+        if (ipc_rpc_is_nest_token(reply)) {
+                u64 cookie = ipc_rpc_nest_token_cookie(reply);
+                Thread_Base* peer = ipc_rpc_nest_peer_lookup(cookie);
+
+                if (!peer)
+                        return false;
+                return ipc_rpc_nest_reply_transfer(peer, cookie, result);
+        }
+        return ipc_rpc_send_reply(module, resp_opcode, resp_fmt, reply, result);
+}
+
 bool ipc_rpc_nest_reply_transfer(Thread_Base* peer, u64 cookie, i64 result)
 {
         Thread_Base* self = get_cpu_current_thread();
         Msg_Data_t* md;
         Message_t* msg;
-        error_t e;
+        error_t e = REND_SUCCESS;
         bool enqueued = false;
+        unsigned spins = 0;
+        /* Bound retries: unbounded schedule here wedges the leaf coop thread
+         * (FAT/blk), so every client waiting on that leaf hangs forever. */
+        const unsigned spin_limit = 20000u;
 
         if (!peer || !self)
                 return false;
 
         for (;;) {
+                if (thread_get_status(peer) == thread_status_exit) {
+                        pr_error("[IPC-RPC] nest reply peer exited "
+                                 "cookie=%llu\n",
+                                 (unsigned long long)cookie);
+                        ipc_rpc_nest_peer_clear(cookie);
+                        return false;
+                }
+                if (++spins > spin_limit) {
+                        pr_error("[IPC-RPC] nest reply transfer timeout "
+                                 "cookie=%llu peer_tid=%d last_err=%d\n",
+                                 (unsigned long long)cookie,
+                                 (int)peer->tid,
+                                 (int)e);
+                        ipc_rpc_nest_peer_clear(cookie);
+                        return false;
+                }
+
                 if (!enqueued) {
                         md = kmsg_create(0,
                                          IPC_RPC_NEST_RESP_OPCODE,
@@ -943,7 +1056,7 @@ bool ipc_rpc_nest_reply_transfer(Thread_Base* peer, u64 cookie, i64 result)
                         return true;
                 if (e == -E_REND_AGAIN || e == -E_REND_NO_MSG) {
                         /*
-                         * AGAIN: peer exiting / retry — msg in send_pending.
+                         * AGAIN: peer not ready / exiting — msg in send_pending.
                          * NO_MSG: pending cleared oddly; re-enqueue next loop.
                          */
                         if (e == -E_REND_NO_MSG)
@@ -1012,6 +1125,34 @@ void ipc_rpc_coop_job_set_result(ipc_rpc_coop_job_t* job, i64 result)
         job->state = IPC_RPC_COOP_ST_NEED_REPLY;
 }
 
+/*
+ * Finish a coop job that was itself started under an outer @n nest (leaf→leaf).
+ * Must not use set_result — reply_port is a nest token, not a named port;
+ * try_client_reply would treat lookup miss as "client gone" and drop the
+ * reply, wedging the real nest waiter.
+ */
+static void ipc_rpc_coop_job_finish_or_nest(ipc_rpc_coop_job_t* job, i64 result)
+{
+        if (!job)
+                return;
+        if (ipc_rpc_is_nest_token(job->reply_port)) {
+                u64 cookie = ipc_rpc_nest_token_cookie(job->reply_port);
+                Thread_Base* peer = ipc_rpc_nest_peer_lookup(cookie);
+
+                if (!peer
+                    || !ipc_rpc_nest_reply_transfer(peer, cookie, result)) {
+                        pr_error("[IPC-RPC] nest-outer finish failed "
+                                 "cookie=%llu peer=%p result=%ld\n",
+                                 (unsigned long long)cookie,
+                                 peer,
+                                 result);
+                }
+                ipc_rpc_coop_job_release(job);
+                return;
+        }
+        ipc_rpc_coop_job_set_result(job, result);
+}
+
 void ipc_rpc_coop_job_release(ipc_rpc_coop_job_t* job)
 {
         struct allocator* alloc = percpu(kallocator);
@@ -1044,6 +1185,136 @@ static error_t ipc_rpc_coop_enqueue_kmsg(Msg_Data_t* md)
         return REND_SUCCESS;
 }
 
+void ipc_rpc_nest_tx_clear(ipc_rpc_nest_tx_t* tx)
+{
+        if (!tx)
+                return;
+        if (tx->cookie)
+                ipc_rpc_nest_peer_clear(tx->cookie);
+        memset(tx, 0, sizeof(*tx));
+}
+
+bool ipc_rpc_nest_resp_decode(const kmsg_t* km, u64* cookie_out,
+                              i64* result_out)
+{
+        i64 cookie_i = 0;
+        i64 result = 0;
+
+        if (!km || km->hdr.opcode != IPC_RPC_NEST_RESP_OPCODE)
+                return false;
+        if (ipc_serial_decode(km->payload,
+                              km->hdr.payload_len,
+                              IPC_RPC_NEST_RESP_FMT,
+                              &cookie_i,
+                              &result)
+            != REND_SUCCESS)
+                return false;
+        if (cookie_out)
+                *cookie_out = (u64)cookie_i;
+        if (result_out)
+                *result_out = result;
+        return true;
+}
+
+error_t ipc_rpc_nest_tx_retry_send(ipc_rpc_nest_tx_t* tx)
+{
+        Named_Message_Port_t* server;
+        error_t e;
+
+        if (!tx || !tx->queued || !tx->server[0])
+                return -E_IN_PARAM;
+
+        server = thread_lookup_port(tx->server);
+        if (!server)
+                return -E_RENDEZVOS;
+        e = named_port_try_send_msg(server);
+        ref_put(&server->refcount, free_named_message_port_ref);
+        if (e == REND_SUCCESS) {
+                tx->queued = false;
+                return REND_SUCCESS;
+        }
+        if (e == -E_REND_AGAIN)
+                return -E_REND_AGAIN;
+        ipc_rpc_nest_tx_clear(tx);
+        return e;
+}
+
+error_t ipc_rpc_nest_tx_start(ipc_rpc_nest_tx_t* tx, const char* server_port,
+                              u32 opcode, const char* fmt, ...)
+{
+        Named_Message_Port_t* server;
+        Msg_Data_t* md;
+        va_list ap;
+        error_t e;
+        i64 seq;
+
+        if (!tx || !server_port || !fmt)
+                return -E_IN_PARAM;
+        if (tx->cookie || tx->queued)
+                return -E_REND_AGAIN;
+
+        memset(tx, 0, sizeof(*tx));
+        seq = atomic64_fetch_inc(&ipc_rpc_nest_cookie_seq);
+        tx->cookie = (u64)seq + 1u;
+        if (!tx->cookie) {
+                seq = atomic64_fetch_inc(&ipc_rpc_nest_cookie_seq);
+                tx->cookie = (u64)seq + 1u;
+        }
+        if (!ipc_rpc_format_nest_token(tx->token, sizeof(tx->token),
+                                       tx->cookie)) {
+                ipc_rpc_nest_tx_clear(tx);
+                return -E_RENDEZVOS;
+        }
+
+        server = thread_lookup_port(server_port);
+        if (!server) {
+                ipc_rpc_nest_tx_clear(tx);
+                return -E_RENDEZVOS;
+        }
+
+        if (!ipc_rpc_nest_peer_register(tx->cookie,
+                                        get_cpu_current_thread())) {
+                pr_error("[IPC-RPC] nest_tx peer table full cookie=%llu\n",
+                         (unsigned long long)tx->cookie);
+                ref_put(&server->refcount, free_named_message_port_ref);
+                ipc_rpc_nest_tx_clear(tx);
+                return -E_RENDEZVOS;
+        }
+
+        va_start(ap, fmt);
+        md = ipc_kmsg_create_request(server->service_id, opcode, fmt, tx->token,
+                                     ap);
+        va_end(ap);
+        if (!md) {
+                ref_put(&server->refcount, free_named_message_port_ref);
+                ipc_rpc_nest_tx_clear(tx);
+                return -E_RENDEZVOS;
+        }
+
+        e = ipc_rpc_coop_enqueue_kmsg(md);
+        if (e != REND_SUCCESS) {
+                ref_put(&server->refcount, free_named_message_port_ref);
+                ipc_rpc_nest_tx_clear(tx);
+                return e;
+        }
+
+        strncpy(tx->server, server_port, sizeof(tx->server) - 1u);
+        tx->server[sizeof(tx->server) - 1u] = '\0';
+        tx->queued = true;
+
+        e = named_port_try_send_msg(server);
+        ref_put(&server->refcount, free_named_message_port_ref);
+        if (e == REND_SUCCESS) {
+                tx->queued = false;
+                return REND_SUCCESS;
+        }
+        if (e == -E_REND_AGAIN)
+                return -E_REND_AGAIN;
+
+        ipc_rpc_nest_tx_clear(tx);
+        return e;
+}
+
 error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
                                     const char* server_port_name,
                                     u32 req_opcode, const char* req_fmt,
@@ -1052,7 +1323,6 @@ error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
         Named_Message_Port_t* server;
         Msg_Data_t* md;
         error_t e;
-        static u64 nest_cookie_seq;
 
         if (!job || !job->q || !server_port_name || !req_fmt)
                 return -E_IN_PARAM;
@@ -1082,9 +1352,20 @@ error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
         if (job->state != IPC_RPC_COOP_ST_NONE)
                 return -E_REND_AGAIN;
 
-        job->nest_cookie = ++nest_cookie_seq;
-        if (!job->nest_cookie)
-                job->nest_cookie = ++nest_cookie_seq;
+        /*
+         * Cookie must be unique across CPUs: VFS data and leaf (FAT→blk)
+         * allocate concurrently. Non-atomic ++ duplicated cookies, stole
+         * peer slots, and wedged nest replies (unreachable IPC).
+         */
+        {
+                i64 seq = atomic64_fetch_inc(&ipc_rpc_nest_cookie_seq);
+
+                job->nest_cookie = (u64)seq + 1u;
+                if (!job->nest_cookie) {
+                        seq = atomic64_fetch_inc(&ipc_rpc_nest_cookie_seq);
+                        job->nest_cookie = (u64)seq + 1u;
+                }
+        }
         if (!ipc_rpc_format_nest_token(job->nest_token,
                                        sizeof(job->nest_token),
                                        job->nest_cookie)) {
@@ -1094,6 +1375,16 @@ error_t ipc_rpc_coop_nested_call_va(ipc_rpc_coop_job_t* job,
 
         server = thread_lookup_port(server_port_name);
         if (!server) {
+                ipc_rpc_coop_nested_clear(job);
+                return -E_RENDEZVOS;
+        }
+
+        /* Peer before enqueue so a fast nest reply cannot miss the table. */
+        if (!ipc_rpc_nest_peer_register(job->nest_cookie,
+                                        get_cpu_current_thread())) {
+                pr_error("[IPC-RPC] nest peer table full cookie=%llu\n",
+                         (unsigned long long)job->nest_cookie);
+                ref_put(&server->refcount, free_named_message_port_ref);
                 ipc_rpc_coop_nested_clear(job);
                 return -E_RENDEZVOS;
         }
@@ -1255,11 +1546,16 @@ bool ipc_rpc_coop_try_apply_nest_resp(ipc_rpc_coop_queue_t* q, Message_t* msg)
                 if (job->q && job->q->resume_fn)
                         job->q->resume_fn(job, nested_result, job->q->resume_ctx);
                 else
-                        ipc_rpc_coop_job_set_result(job, nested_result);
+                        ipc_rpc_coop_job_finish_or_nest(job, nested_result);
                 return true;
         }
 
-        /* Orphan nest reply (job gone) — consume. */
+        /*
+         * Orphan nest reply (no matching job) — still drop the peer slot so
+         * a lost/stolen cookie cannot permanently fill the 64-entry table
+         * and block later nests (unreachable IPC under load).
+         */
+        ipc_rpc_nest_peer_clear(cookie);
         return true;
 }
 
@@ -1288,7 +1584,8 @@ void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u32 module,
                                 ipc_rpc_coop_clear_send_owner(q, job);
                                 ipc_rpc_coop_nested_clear(job);
                                 job->state = IPC_RPC_COOP_ST_NONE;
-                                ipc_rpc_coop_job_set_result(job, -LINUX_EIO);
+                                ipc_rpc_coop_job_finish_or_nest(job,
+                                                                -LINUX_EIO);
                                 continue;
                         }
                         e = named_port_try_send_msg(server);
@@ -1301,7 +1598,8 @@ void ipc_rpc_coop_queue_poll(ipc_rpc_coop_queue_t* q, u32 module,
                                 ipc_rpc_coop_clear_send_owner(q, job);
                                 ipc_rpc_coop_nested_clear(job);
                                 job->state = IPC_RPC_COOP_ST_NONE;
-                                ipc_rpc_coop_job_set_result(job, -LINUX_EIO);
+                                ipc_rpc_coop_job_finish_or_nest(job,
+                                                                -LINUX_EIO);
                         }
                         continue;
                 }

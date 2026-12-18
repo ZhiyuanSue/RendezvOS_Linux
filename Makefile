@@ -26,7 +26,7 @@ USER_SKIP_GIT ?=
 
 # Compat boot argv for /init. Core only accepts CMDLINE= from the caller
 # (empty if omitted); this tree injects the busybox default at config time.
-LINUX_BOOT_CMDLINE_DEFAULT := sh /tests/run_all.sh
+LINUX_BOOT_CMDLINE_DEFAULT := sh /disk/tests/run_all.sh
 
 # New `make config`: command-line CMDLINE=... wins; otherwise inject default.
 # Do not reuse a stale CMDLINE from included core/Makefile.env as the policy.
@@ -47,7 +47,11 @@ endif
 
 ROOT_COMPAT_ARCHS := x86_64 aarch64
 ifneq ($(filter $(ARCH),$(ROOT_COMPAT_ARCHS)),)
-ROOT_SOURCES := $(wildcard $(ROOT_DIR)/linux_layer/*/*.c) $(wildcard $(ROOT_DIR)/linux_layer/*/*/*.c) $(wildcard $(ROOT_DIR)/servers/*.c) $(wildcard $(ROOT_DIR)/servers/*/*.c)
+# servers/<module>/*.c (incl. ut harness) + servers/<module>/tests/*.c
+ROOT_SOURCES := $(wildcard $(ROOT_DIR)/linux_layer/*/*.c) \
+	$(wildcard $(ROOT_DIR)/linux_layer/*/*/*.c) \
+	$(wildcard $(ROOT_DIR)/servers/*/*.c) \
+	$(wildcard $(ROOT_DIR)/servers/*/tests/*.c)
 else
 ROOT_SOURCES :=
 endif
@@ -62,12 +66,39 @@ ROOT_EXTRA_OBJECTS := $(abspath $(ROOT_OBJECTS)) $(abspath $(ROOT_ROOTFS_CPIO_O)
 
 ROOT_COMMON_CFLAGS := -Werror -Wall -Wextra -Werror=return-type -Werror=format -Wmissing-field-initializers -Wunused-result -Os -nostdlib -nostdinc -fno-builtin -fno-stack-protector -std=c11 -DNR_CPUS=$(SMP)
 ROOT_COMMON_CFLAGS += -I $(ROOT_DIR)/include -I $(CORE_DIR)/include
+# Per-server module headers (quoted includes resolve across modules).
+ROOT_COMMON_CFLAGS += -I $(ROOT_DIR)/servers/vfs \
+	-I $(ROOT_DIR)/servers/blkdev \
+	-I $(ROOT_DIR)/servers/fat32 \
+	-I $(ROOT_DIR)/servers/cpio \
+	-I $(ROOT_DIR)/servers/ramfs \
+	-I $(ROOT_DIR)/servers/ut
+
+# Server message unit tests. When 1: boot runs suites then poweroff (no /init).
+SERVER_UT ?= 0
+ifeq ($(SERVER_UT),1)
+ROOT_COMMON_CFLAGS += -DLINUX_COMPAT_SERVER_UT=1
+endif
+
+# FAT32 test disk (virtio-blk). Built from build/disk_root/ by `make disk`.
+DISK_IMG ?= $(ROOT_BUILD_DIR)/disk.img
+EXTRA_QEMU_FLAGS ?=
+ifeq ($(ARCH),x86_64)
+EXTRA_QEMU_FLAGS += -drive file=$(DISK_IMG),if=none,format=raw,id=vd0
+EXTRA_QEMU_FLAGS += -device virtio-blk-pci,drive=vd0,disable-legacy=on
+else ifeq ($(ARCH),aarch64)
+EXTRA_QEMU_FLAGS += -drive file=$(DISK_IMG),if=none,format=raw,id=vd0
+# Default QEMU virtio-mmio is legacy (v1); driver also accepts modern
+# (-global virtio-mmio.force-legacy=false) without Makefile changes.
+EXTRA_QEMU_FLAGS += -device virtio-blk-device,drive=vd0
+endif
 
 CORE_BUILD_ARGS := ARCH=$(ARCH) SMP=$(SMP) MEM_SIZE=$(MEM_SIZE) DBG=$(DBG) DUMP=$(DUMP) CMDLINE="$(RUN_CMDLINE)"
 CORE_BUILD_ARGS += EXTRA_OBJECTS="$(ROOT_EXTRA_OBJECTS)"
 CORE_BUILD_ARGS += OVERRIDE_CFLAGS="$(CORE_OVERRIDE_CFLAGS)"
 CORE_BUILD_ARGS += QEMU_LOG="$(ROOT_QEMU_LOG)"
 CORE_BUILD_ARGS += DUMPFILE="$(ROOT_OBJDUMP_LOG)"
+CORE_BUILD_ARGS += EXTRA_QEMU_FLAGS="$(EXTRA_QEMU_FLAGS)"
 CORE_CONFIG_ARCH := $(shell if [ -f "$(CORE_DIR)/Makefile.env" ]; then awk -F ':=[[:space:]]*' '/^ARCH[[:space:]]*:=/{print $$2; exit}' "$(CORE_DIR)/Makefile.env"; fi)
 CORE_CONFIG_SMP := $(shell if [ -f "$(CORE_DIR)/Makefile.env" ]; then awk -F ':=[[:space:]]*' '/^SMP[[:space:]]*:=/{print $$2; exit}' "$(CORE_DIR)/Makefile.env"; fi)
 ARCH ?= $(CORE_CONFIG_ARCH)
@@ -77,12 +108,17 @@ AR := $(CROSS_COMPLIER)ar
 OBJCOPY := $(CROSS_COMPLIER)objcopy
 OBJDUMP := $(CROSS_COMPLIER)objdump
 
-.PHONY: all root_dirs config build build_lib run clean mrproper dump show_config fmt user have_user_payload rootfs
+.PHONY: all root_dirs config build build_lib run clean mrproper dump show_config fmt user have_user_payload rootfs disk
 
 all: build
 
 root_dirs:
 	@mkdir -p $(ROOT_BUILD_DIR) $(ROOT_OBJ_DIR)
+
+# Pack build/disk_root → FAT32 disk.img (requires `make user` first).
+disk: root_dirs
+	@test -d $(ROOT_BUILD_DIR)/disk_root/tests || (echo "ERROR: $(ROOT_BUILD_DIR)/disk_root/tests missing — run make user ARCH=$(ARCH) first" && exit 1)
+	@python3 $(ROOT_DIR)/script/rootfs/build_disk.py $(ROOT_BUILD_DIR)/disk_root $(DISK_IMG) 64
 
 config: clean root_dirs
 	@if [ -z "$(ARCH)" ]; then echo "ARCH is required, for example: make ARCH=x86_64 config"; exit 1; fi
@@ -145,10 +181,11 @@ build: root_dirs
 		$(MAKE) build_lib $(CORE_BUILD_ARGS); \
 	fi
 
-build_lib: have_user_payload rootfs_pack $(ROOT_OBJECTS) $(ROOT_ROOTFS_CPIO_O)
+build_lib: have_user_payload rootfs_pack disk $(ROOT_OBJECTS) $(ROOT_ROOTFS_CPIO_O)
 	@$(MAKE) -C $(CORE_DIR) all $(CORE_BUILD_ARGS)
 
 run: build
+	@test -f "$(DISK_IMG)" || (echo "ERROR: DISK_IMG missing: $(DISK_IMG)" && exit 1)
 	@$(MAKE) -C $(CORE_DIR) run $(CORE_BUILD_ARGS)
 
 show_config:

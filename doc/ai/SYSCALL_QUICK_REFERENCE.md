@@ -47,7 +47,7 @@
 **Phase 2B - 信号机制**（`linux_layer/proc/sys_*.c` 已有骨架，**尚未**接入 `syscall_entry.c`）：
 - rt_sigaction, rt_sigprocmask, rt_sigreturn
 - kill/tgkill, sigaltstack
-- 设计见 [`doc/linux_compat/IPC_BASED_SIGNAL_DESIGN.md`](../linux_compat/IPC_BASED_SIGNAL_DESIGN.md)（v1.1：IPC 辅助 + syscall 出口投递，非纯 IPC 服务器）
+- 设计见 [`doc/linux_compat/archive/IPC_BASED_SIGNAL_DESIGN.md`](../linux_compat/archive/IPC_BASED_SIGNAL_DESIGN.md)（v1.1：IPC 辅助 + syscall 出口投递）；live：[`SIGNAL_DELIVERY_TRAP_PATHS.md`](../linux_compat/SIGNAL_DELIVERY_TRAP_PATHS.md)
 
 **Phase 2C - 文件系统基础**：
 - VFS + initramfs

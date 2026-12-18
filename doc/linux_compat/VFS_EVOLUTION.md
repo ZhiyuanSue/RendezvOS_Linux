@@ -22,7 +22,7 @@
 ```text
 linux_layer/fs/          compat：fd 表(page_slice)、cwd、path、syscall → IPC
         ↕ IPC
-servers/fs/              namespace 树、page cache、mount、perm、ramfs/cpio 后端
+servers/{vfs,cpio,ramfs,…}/  namespace / page cache / mount；leaf 分模块（见 servers/README.md）
         ↕ vfs_backend_dispatch (sync / async IPC)
   cpio / ramfs / blkdev   各后端线程或 in-process handler
 ```
@@ -33,7 +33,7 @@ servers/fs/              namespace 树、page cache、mount、perm、ramfs/cpio 
 | 后端框架 | `vfs_backend.c`, `vfs_backend_ipc.c`, `vfs_backend_*.c` | VFS→后端 **仅 IPC**；每后端 `DEFINE_INIT_LEVEL(…,4)` @ **CPU1** |
 | 后端 cpio | `cpio_rofs.c`, `vfs_backend_cpio.c` | `vfs_cpio_backend_port` 线程 |
 | 后端 ramfs | `ramfs_layer.c`, `vfs_backend_ramfs.c` | `vfs_ramfs_backend_port` 线程 |
-| 后端 blkdev | `vfs_backend_blkdev.c` | `vfs_blkdev_port` 线程（伪 64KiB 盘） |
+| 后端 blkdev | `vfs_backend_blkdev.c` | FSM leaf（IRQ→inbox）；FAT **nest→blk**，禁止同址/busy/阻塞 leaf→leaf |
 | 缓存 | `vfs_page_cache.c` | 按需 **page_slice**；文件/页双 LRU |
 | 内核 ingest | `vfs_kern_load.c` | **cache clone** 或直填 owned slice |
 | 挂载 / 权限 | `vfs_mount.c`, `vfs_perm.c` | mount 登记 + owner mode |
@@ -78,9 +78,10 @@ servers/fs/              namespace 树、page cache、mount、perm、ramfs/cpio 
 |----|-----|------|------|
 | PC-1 | 启动仅 metadata | 🚧 | namespace populate **已**只建节点；cpio 解析仍一次扫全镜像（必要） |
 | PC-2 | page cache 存 **page_slice** | ✅ | LRU 槽内 slice；>256KiB 直填 owned slice |
-| PC-3 | cpio miss → slice 按需 insert | ✅ | `vfs_pcache_fill_from_inode` |
-| PC-4 | **`vfs_kern_read_file_slice` → cache clone** | ✅ | `vfs_page_cache_clone_inode` |
-| PC-5 | 统一 read 路径 | ✅ | `vfs_page_cache_read_inode` + backend_ops |
+| PC-3 | cpio miss → slice 按需 insert | ✅ | `vfs_pcache_fill_from_inode`（KVA） |
+| PC-3b | **FAT/backend miss → sync fill** | ✅ | `vfs_pcache_fill_slice_from_backend`；仅 **clone/ensure/kern_load**（禁 VFS data coop） |
+| PC-4 | **`vfs_kern_read_file_slice` → cache clone** | ✅ | `vfs_page_cache_clone_inode`（FAT 可走 cache） |
+| PC-5 | 统一 read 路径 | ✅ | `read_inode`（可 fill）+ coop **`try_read` hit-only** |
 | PC-6 | ramfs 写 mirror + dirty + flush-on-drop | ✅ | `sync_write` / `flush_backing` |
 | PC-7 | dirty 页 / 写合并 / O_DIRECT | 🚧 | per-page `VFS_PCACHE_PAGE_DIRTY`；无 O_DIRECT |
 | PC-8 | LRU / 热页策略 | ✅ | 文件级 active/inactive + `page_list_node` 页 touch |

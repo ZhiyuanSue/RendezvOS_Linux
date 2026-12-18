@@ -109,7 +109,7 @@ If blocked, state blocker explicitly in review output/history.
   - #16 no `gettimeofday ... not implemented`
   - #17 no `unimplemented id=96` / Assert Fatal from sleep test
   - #20 no `times ... not implemented`
-- Plan: [`TIME_SUBSYSTEM_PLAN.md`](../linux_compat/TIME_SUBSYSTEM_PLAN.md)
+- Plan: [`archive/TIME_SUBSYSTEM_PLAN.md`](../linux_compat/archive/TIME_SUBSYSTEM_PLAN.md)
 
 ### See Also
 - `user_payload/README.md` - Detailed validation guidelines and scripts

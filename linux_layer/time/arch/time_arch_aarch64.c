@@ -2,6 +2,7 @@
 
 #include <linux_compat/time/linux_time_arch.h>
 #include <modules/dtb/dev_tree.h>
+#include <rendezvos/device/device.h>
 #include <rendezvos/error.h>
 #include <rendezvos/mm/map_handler.h>
 #include <rendezvos/mm/vmm.h>
@@ -36,7 +37,7 @@ static u64 linux_time_aarch64_read_pl031_seconds(u64 phy_base)
 
 u64 linux_time_arch_boot_realtime_us(void)
 {
-        struct device_node *rtc_node;
+        struct dtb_device_node *rtc_node;
         struct property *reg_prop;
         u64 reg_pair[2];
         u64 phy_base;
@@ -49,18 +50,28 @@ u64 linux_time_arch_boot_realtime_us(void)
                 return cached_boot_us;
         }
 
-        if (!device_root) {
+        if (!device_to_dtb_node(dev_root)) {
                 cached = true;
                 return 0;
         }
 
-        rtc_node = dev_node_find_by_compatible(NULL, PL031_COMPATIBLE);
+        {
+                static const struct device_match pl031_match[] = {
+                        { .type = DEVICE_MATCH_DT_COMPAT,
+                          .str = PL031_COMPATIBLE },
+                        { .type = DEVICE_MATCH_END },
+                };
+                struct device_node *dev =
+                        device_find_matching(NULL, pl031_match, NULL);
+
+                rtc_node = device_to_dtb_node(dev);
+        }
         if (!rtc_node) {
                 cached = true;
                 return 0;
         }
 
-        reg_prop = dev_node_find_property(rtc_node, "reg", 4);
+        reg_prop = dtb_node_find_property(rtc_node, "reg", 4);
         if (!reg_prop || reg_prop->len < (int)(2 * sizeof(u32))) {
                 cached = true;
                 return 0;

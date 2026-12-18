@@ -1,6 +1,6 @@
 # Linux 兼容层代码结构
 
-> **Last updated**: 2026-08-01  
+> **Last updated**: 2026-12-08  
 > **文件加载**: [`FILE_LOADING.md`](FILE_LOADING.md)  
 > **分层原则**: [`ARCHITECTURE.md`](ARCHITECTURE.md)  
 > **工作区盘点**: [`PROGRESS.md`](PROGRESS.md) §8
@@ -10,13 +10,14 @@
 ## 目录树（现行）
 
 ```text
-include/linux_compat/          # 对外头文件（syscall、IPC、mm、fs）
+include/linux_compat/          # 对外头文件（syscall、IPC、mm、fs、sync）
 ├── debug_trace.h              # 可选 bring-up 跟踪宏（默认关）
 ├── fs/
 │   ├── linux_fcntl.h          # fcntl/open 标志常量
 │   ├── linux_poll.h           # pollfd + 事件位
 │   └── linux_fd_table.h
 ├── ipc/rpc.h
+├── sync/linux_futex.h         # FUTEX_* + sys_futex / linux_futex_wake
 └── …
 
 linux_layer/
@@ -32,6 +33,8 @@ linux_layer/
 │   ├── vfs_exec_load.c        # IPC VFS → page_slice
 │   ├── linux_exec_image.c     # exec 镜像解析链
 │   └── …
+├── sync/
+│   └── sys_futex.c            # PRIVATE WAIT/WAKE；waiter 嵌 anon port
 ├── misc/
 │   └── sys_poll.c             # poll / ppoll（ash）
 ├── mm/
@@ -42,25 +45,29 @@ linux_layer/
 ├── signal/                    # Phase 2B（含 arch/）
 ├── time/                      # 含 time/arch/
 ├── ipc/
-│   └── rpc.c                  # request–reply + uninterruptible 变体
+│   └── rpc.c                  # coop engine + cd + one-way
 ├── syscall/
 │   ├── syscall_entry.c
-│   └── thread_syscall.c
+│   └── thread_syscall.c       # exit / clear_tid → futex_wake
 ├── init/
 │   ├── linux_boot.c           # PID1: exec /init → run_all.sh
 │   └── linux_init_main.c
-├── proc/
-│   ├── linux_exec.c           # shared replace_image (syscall + boot)
-│   ├── sys_execve.c
-│   └── linux_exec_stack.c     # argc/argv/auxv builder
+├── virtio/                    # §0.2：核心 / 传输 / blk；见 DISK_FAT32_PLAN
+│   ├── virtio_vq.c            # virtqueue（页对齐 ring）
+│   ├── virtio_device.c        # 特性协商 helper
+│   ├── virtio_pci.c           # x86 modern PCI 传输
+│   ├── virtio_mmio.c          # aarch64 mmio（v1 PFN + v2 split）
+│   └── virtio_blk.c           # 设备 + IRQ/poll 完成 + initcall
 
-servers/
-├── fs/                        # VFS control+data (cd) + leaf backends (coop)
-└── clean_server.c             # one-way coop: THREAD_REAP / EXIT_NOTIFY
+servers/                       # 按模块：vfs / blkdev / fat32 / cpio / ramfs / clean
+├── README.md                  # 模块地图 + SERVER_UT
+├── <module>/                  # 生产 + tests/test_msgs.c
+└── ut/                        # 测例 harness / runner / coverage
 
 rootfs/                        # initramfs 源树（见 ROOTFS.md）
 script/rootfs/                 # build_cpio / build_busybox / boot_smoke.sh
 script/config/pack_user_rootfs.py  # 生成 tests/run_all.sh + manifest
+user_payload/                  # 独立仓库（父仓 .gitignore）；测例源在此
 ```
 
 ---
@@ -73,12 +80,13 @@ script/config/pack_user_rootfs.py  # 生成 tests/run_all.sh + manifest
 | `proc/` | 进程语义、execve、wait/EXIT_NOTIFY |
 | `mm/` | Linux MM syscall、radix、page_slice 灌入 |
 | `fs/` | VFS IPC 客户端、fd 表、fcntl、exec 读文件 |
+| `sync/` | futex（嵌入 anon port + `should_block_hook`） |
 | `misc/` | 杂项 syscall（poll/ppoll） |
 | `ipc/` | RPC 框架：client call、coop engine、cd control/data、one-way loop |
 | `loader/` | ELF 线程启动后的 compat 初始化 |
 | `signal/` / `time/` | 投递、mask、时间 syscall（arch 子目录） |
-| `servers/fs/` | VFS 服务与 middle-layer CPIO 读 |
-| `tests/` | boot harness（busybox Path B） |
+| `virtio/` | virtqueue + pci/mmio + virtio-blk（扇区 API；IRQ 完成 / poll 回退） |
+| `servers/vfs/` 等 | 各 Server 模块（见 `servers/README.md`） |
 
 ---
 

@@ -18,6 +18,7 @@
 #include <linux_compat/proc/wait_ipc.h>
 #include <linux_compat/fs/linux_fd_table.h>
 #include <linux_compat/time/linux_time_sleep.h>
+#include <linux_compat/sync/linux_futex.h>
 #include <linux_compat/fault.h>
 
 /*
@@ -89,10 +90,12 @@ void sys_exit(i64 exit_code)
                 if (ta && ta->clear_tid
                     && linux_vspace_is_user_table(linux_current_vs())) {
                         i32 zero = 0;
+                        u64 tid_addr = ta->clear_tid;
 
                         (void)linux_mm_store_to_user(
-                                linux_current_vs(), ta->clear_tid, &zero, sizeof(zero));
+                                linux_current_vs(), tid_addr, &zero, sizeof(zero));
                         ta->clear_tid = 0;
+                        (void)linux_futex_wake(linux_current_vs(), tid_addr, 1);
                 }
         }
 
