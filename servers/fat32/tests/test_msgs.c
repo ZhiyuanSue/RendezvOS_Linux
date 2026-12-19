@@ -46,20 +46,90 @@ static void test_flush(void)
         mark(servers_ut_expect_eq(S, "FLUSH", r, 0));
 }
 
-static void test_write_erofs(void)
+static void test_write_einval(void)
 {
         u8 buf[8];
         i64 r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_WRITE, "pqqp",
                                (void *)0, (u64)0, (u64)sizeof(buf),
                                (void *)buf);
-        mark(servers_ut_expect_eq(S, "WRITE", r, -LINUX_EROFS));
+        mark(servers_ut_expect_eq(S, "WRITE", r, -LINUX_EINVAL));
 }
 
-static void test_trunc_erofs(void)
+static void test_trunc_einval(void)
 {
         i64 r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_TRUNC, "pq",
                                (void *)0, (u64)0);
-        mark(servers_ut_expect_eq(S, "TRUNC", r, -LINUX_EROFS));
+        mark(servers_ut_expect_eq(S, "TRUNC", r, -LINUX_EINVAL));
+}
+
+static void test_write_roundtrip(void)
+{
+        vfs_inode_t ino;
+        u8 wbuf[8] = { 'f', 'a', 't', 'w', 'r', 'i', 't', 'e' };
+        u8 rbuf[8];
+        i64 r;
+
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_CREATE, "su",
+                           "/fatut.bin", (u64)0644);
+        mark(servers_ut_expect_eq(S, "CREATE", r, 0));
+
+        r = fat_lookup("/fatut.bin", &ino);
+        mark(servers_ut_expect_eq(S, "LOOKUP_fatut", r, 0));
+        mark(servers_ut_expect_true(S, "LOOKUP_fatut_writable", ino.writable,
+                                    "not writable"));
+
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_WRITE, "pqqp", &ino,
+                           (u64)0, (u64)sizeof(wbuf), (void *)wbuf);
+        mark(servers_ut_expect_eq(S, "WRITE_fatut", r, (i64)sizeof(wbuf)));
+
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_FLUSH, "p", &ino);
+        mark(servers_ut_expect_eq(S, "FLUSH_fatut", r, 0));
+
+        memset(rbuf, 0, sizeof(rbuf));
+        r = fat_lookup("/fatut.bin", &ino);
+        mark(servers_ut_expect_eq(S, "LOOKUP_fatut_after", r, 0));
+        mark(servers_ut_expect_eq(S, "LOOKUP_fatut_size", (i64)ino.size, 8));
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_READ, "pqqp", &ino,
+                           (u64)0, (u64)sizeof(rbuf), (void *)rbuf);
+        mark(servers_ut_expect_eq(S, "READ_fatut", r, 8));
+        mark(servers_ut_expect_true(S, "READ_fatut_bytes",
+                                    rbuf[0] == 'f' && rbuf[7] == 'e',
+                                    "payload mismatch"));
+
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_TRUNC, "pq", &ino,
+                           (u64)0);
+        mark(servers_ut_expect_eq(S, "TRUNC_fatut", r, 0));
+        r = fat_lookup("/fatut.bin", &ino);
+        mark(servers_ut_expect_eq(S, "LOOKUP_fatut_trunc", r, 0));
+        mark(servers_ut_expect_eq(S, "TRUNC_fatut_size", (i64)ino.size, 0));
+
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_UNLINK, "s",
+                           "/fatut.bin");
+        mark(servers_ut_expect_eq(S, "UNLINK", r, 0));
+        r = fat_lookup("/fatut.bin", &ino);
+        mark(servers_ut_expect_eq(S, "UNLINK_gone", r, -LINUX_ENOENT));
+}
+
+static void test_mkdir_roundtrip(void)
+{
+        vfs_inode_t ino;
+        vfs_dirent_t de;
+        i64 r;
+
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_MKDIR, "su",
+                           "/fatutd", (u64)0755);
+        mark(servers_ut_expect_eq(S, "MKDIR", r, 0));
+        r = fat_lookup("/fatutd", &ino);
+        mark(servers_ut_expect_eq(S, "LOOKUP_fatutd", r, 0));
+        mark(servers_ut_expect_true(S, "LOOKUP_fatutd_dir", ino.is_dir,
+                                    "not dir"));
+        memset(&de, 0, sizeof(de));
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_READDIR, "sqp",
+                           "/fatutd", (u64)0, &de);
+        mark(servers_ut_expect_eq(S, "READDIR_fatutd", r, 0));
+        r = servers_ut_rpc(VFS_BACKEND_PORT_FAT32, FAT_MSG_UNLINK, "s",
+                           "/fatutd");
+        mark(servers_ut_expect_eq(S, "UNLINK_dir", r, -LINUX_EISDIR));
 }
 
 static void test_lookup_root(void)
@@ -191,8 +261,8 @@ int servers_ut_fat32_run(void)
         }
 
         test_flush();
-        test_write_erofs();
-        test_trunc_erofs();
+        test_write_einval();
+        test_trunc_einval();
         test_lookup_root();
         test_lookup_manifest();
         test_lookup_missing();
@@ -200,9 +270,12 @@ int servers_ut_fat32_run(void)
         test_readdir_tests();
         test_read_manifest();
         test_read_dir_eisdir();
+        test_write_roundtrip();
+        test_mkdir_roundtrip();
         test_blk_done_spurious();
 
         (void)(FAT_MSG_LOOKUP + FAT_MSG_READ + FAT_MSG_WRITE + FAT_MSG_TRUNC
-               + FAT_MSG_FLUSH + FAT_MSG_READDIR + FAT_MSG_BLK_DONE);
+               + FAT_MSG_FLUSH + FAT_MSG_READDIR + FAT_MSG_MKDIR
+               + FAT_MSG_CREATE + FAT_MSG_UNLINK + FAT_MSG_BLK_DONE);
         return g_suite_fail;
 }

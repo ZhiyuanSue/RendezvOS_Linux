@@ -32,7 +32,7 @@
 
 | 文档 | 职责 |
 |------|------|
-| [`NEXT_PLAN.md`](NEXT_PLAN.md) | **当前排队**（最短入口） |
+| [`NEXT_PLAN.md`](NEXT_PLAN.md) | **当前排队**（最短入口；下一刀 M3 其它） |
 | [`PROGRESS.md`](PROGRESS.md) | 阶段总览、缺口索引、工作区盘点 |
 | [`SYSCALLS.md`](SYSCALLS.md) | 分 Phase 的 syscall **目录/路线图**（当前刀看 NEXT_PLAN，不看本文顶栏旧日期） |
 
@@ -68,11 +68,7 @@
 
 ## L — 活跃方案（未完成主线）
 
-| 文档 | 职责 |
-|------|------|
-| [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md) | 盘 + virtio + FAT：分层、阶段缺口、后置项 |
-
-（新开大主线时：新开一篇 L 类方案，并在 `NEXT_PLAN` / `PROGRESS` 挂链；**不要**把已完成方案留在 L。）
+当前没有未完成的 L 类主线。新开大主线时：新开一篇 L 类方案，并在 `NEXT_PLAN` / `PROGRESS` 挂链；**不要**把已完成方案留在 L。mount M0–M3 已归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。
 
 ---
 
@@ -115,7 +111,7 @@
 ## Redirect stubs（非 live）
 
 根上 `Moved` → `protocols/` 或 `archive/`：  
-`PORT_NAMING`、`IPC_RPC_FRAMEWORK`、`EXIT_CLEAN_PROTOCOL`、`VFS_SERVER_IPC`、`IPC_CAPABILITIES`、`DIRECTORY_PHASE`、`CORE_MODIFICATION_*`、`BUGFIX_*`、`COPY_VSPACE_DESIGN`、`IPC_BASED_SIGNAL_DESIGN`、`TIME_SUBSYSTEM_PLAN`、`WAIT4_IMPLEMENTATION_STATUS`、`VFS_DYNAMIC_STORAGE` 等。
+`PORT_NAMING`、`IPC_RPC_FRAMEWORK`、`EXIT_CLEAN_PROTOCOL`、`VFS_SERVER_IPC`、`IPC_CAPABILITIES`、`DIRECTORY_PHASE`、`CORE_MODIFICATION_*`、`BUGFIX_*`、`COPY_VSPACE_DESIGN`、`IPC_BASED_SIGNAL_DESIGN`、`TIME_SUBSYSTEM_PLAN`、`WAIT4_IMPLEMENTATION_STATUS`、`VFS_DYNAMIC_STORAGE`、`DISK_FAT32_PLAN`、`MOUNT_PLAN` 等。
 
 ---
 
@@ -127,4 +123,4 @@
 
 1. 虚存：Radix 真源（`MM_AND_COW.md`）。  
 2. 热路径能直调 core 则直调；全局序列化才用 server。  
-3. 盘主线：见 `NEXT_PLAN` / `DISK_FAT32_PLAN`（D0–D3 + FAT 步进 FSM；测例外置 `/disk`）。
+3. 盘 I/O 已归档：`archive/DISK_FAT32_PLAN`；live 分层 `protocols/FAT32_FSM` / `BLKDEV_FSM`。mount 模型已归档：`archive/MOUNT_PLAN`；listen 名见 `protocols/PORT_NAMING`。

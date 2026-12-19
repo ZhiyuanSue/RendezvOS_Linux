@@ -9,10 +9,11 @@
 
 | 做 | 不做 |
 |----|------|
-| 数据线程：inbox 主循环（`dequeue_recv_msg`，空则 `schedule`） | 解释业务 opcode（由各 Server dispatch） |
-| 控制线程：listen 阻塞收包 → `ipc_system_deliver_to(data)` | 解析 caller 身份（写在业务消息里） |
+| 数据线程：inbox 主循环（`dequeue_recv_msg`，空则 `schedule`） | 解释业务 opcode；任何 port recv/send |
+| 控制线程：具名 listen 阻塞收包；BIND 交出 data `Thread_Base *`；公开 client 消息 → `deliver_to(data)` | 解析每条业务请求的 caller 身份 |
 | ISR/他核：`ipc_fsm_post_*` → 数据线程 inbox | 在 ISR 里跑 FSM 状态迁移 |
-| 可选：callee 注册表（名字 → `Thread_Base *` + ref） | 替代 core 原语；不进 core |
+| caller 侧保存 BIND/register 换来的 data `Thread_Base *` + 引用 | 给数据线程建 port；不进 core |
+| `ipc_fsm_server_t.stop`：data/control 循环合作退出 | 在 data 线程里阻塞等设备或 callee |
 
 现有 `ipc_rpc_coop_*` / `@n` 为 **过渡**；新逻辑与返工优先走本框架。
 
@@ -34,7 +35,7 @@
   data 线程 dispatch(IRQ_DONE) → 收获完成、回复 caller 或继续下一段 I/O
 ```
 
-IRQ 完成消息与 caller 请求 **同一 inbox、同一 dispatch**；仅 opcode 不同。
+IRQ 完成、nest 回复、公开 client 请求、已 BIND 的内核 caller 请求都进入 **同一 data inbox、同一 dispatch**；仅 opcode 不同。
 
 ---
 

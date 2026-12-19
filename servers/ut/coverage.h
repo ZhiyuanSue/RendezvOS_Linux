@@ -46,6 +46,9 @@
         X(TRUNC, FAT_MSG_TRUNC)                 \
         X(FLUSH, FAT_MSG_FLUSH)                 \
         X(READDIR, FAT_MSG_READDIR)             \
+        X(MKDIR, FAT_MSG_MKDIR)                 \
+        X(CREATE, FAT_MSG_CREATE)               \
+        X(UNLINK, FAT_MSG_UNLINK)               \
         X(BLK_DONE, FAT_MSG_BLK_DONE)
 
 /* ---- vfs client + nest (VFS_FSM.md / vfs_protocol.h) ---- */

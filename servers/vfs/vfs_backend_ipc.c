@@ -375,8 +375,19 @@ error_t vfs_backend_ipc_nest_tx(ipc_rpc_nest_tx_t *tx, vfs_backend_req_t *req)
         if (tx->queued)
                 return ipc_rpc_nest_tx_retry_send(tx);
 
-#define VFS_BE_NEST(fmt, ...)                                                  \
-        return ipc_rpc_nest_tx_start(tx, req->port, opc, fmt, ##__VA_ARGS__)
+#define VFS_BE_NEST(fmt, ...)                                          \
+        do {                                                           \
+                Thread_Base *dt = vfs_backend_data_thr(req->port);     \
+                u32 sid = vfs_backend_service_id(req->port);           \
+                if (dt) {                                              \
+                        if (!sid)                                      \
+                                return -E_RENDEZVOS;                   \
+                        return ipc_rpc_nest_tx_start_thr(              \
+                                tx, dt, sid, opc, fmt, ##__VA_ARGS__); \
+                }                                                      \
+                return ipc_rpc_nest_tx_start(                          \
+                        tx, req->port, opc, fmt, ##__VA_ARGS__);       \
+        } while (0)
 
         switch (req->op) {
         case VFS_BACKEND_OP_LOOKUP:
@@ -384,11 +395,7 @@ error_t vfs_backend_ipc_nest_tx(ipc_rpc_nest_tx_t *tx, vfs_backend_req_t *req)
         case VFS_BACKEND_OP_READ:
                 VFS_BE_NEST("pqqp", req->ino, req->offset, req->len, req->buf);
         case VFS_BACKEND_OP_WRITE:
-                VFS_BE_NEST("pqqp",
-                            req->ino,
-                            req->offset,
-                            req->len,
-                            req->wbuf);
+                VFS_BE_NEST("pqqp", req->ino, req->offset, req->len, req->wbuf);
         case VFS_BACKEND_OP_TRUNCATE:
                 VFS_BE_NEST("pq", req->ino, req->size_arg);
         case VFS_BACKEND_OP_FLUSH:
@@ -396,10 +403,8 @@ error_t vfs_backend_ipc_nest_tx(ipc_rpc_nest_tx_t *tx, vfs_backend_req_t *req)
         case VFS_BACKEND_OP_READDIR:
                 VFS_BE_NEST("sqp", req->path, req->dir_index, req->dirent_out);
         case VFS_BACKEND_OP_READLINK:
-                VFS_BE_NEST("spq",
-                            req->path,
-                            req->readlink_buf,
-                            req->readlink_cap);
+                VFS_BE_NEST(
+                        "spq", req->path, req->readlink_buf, req->readlink_cap);
         case VFS_BACKEND_OP_MKDIR:
         case VFS_BACKEND_OP_CREATE:
                 VFS_BE_NEST("su", req->path, (u64)req->mode_arg);
@@ -418,31 +423,28 @@ error_t vfs_backend_ipc_nest_tx(ipc_rpc_nest_tx_t *tx, vfs_backend_req_t *req)
  * Shared opcode→args mapping. EMIT(fmt, ...) expands differently for
  * coop nested (return nested_call) vs sync (assign + goto out).
  */
-#define VFS_BE_CASES(EMIT)                                                     \
-        case VFS_BACKEND_OP_LOOKUP:                                            \
-                EMIT("sp", req->path, req->ino_out);                           \
-        case VFS_BACKEND_OP_READ:                                              \
-                EMIT("pqqp", req->ino, req->offset, req->len, req->buf);       \
-        case VFS_BACKEND_OP_WRITE:                                             \
-                EMIT("pqqp", req->ino, req->offset, req->len, req->wbuf);      \
-        case VFS_BACKEND_OP_TRUNCATE:                                          \
-                EMIT("pq", req->ino, req->size_arg);                           \
-        case VFS_BACKEND_OP_FLUSH:                                             \
-                EMIT("p", req->ino);                                           \
-        case VFS_BACKEND_OP_READDIR:                                           \
-                EMIT("sqp", req->path, req->dir_index, req->dirent_out);       \
-        case VFS_BACKEND_OP_READLINK:                                          \
-                EMIT("spq",                                                    \
-                     req->path,                                                \
-                     req->readlink_buf,                                        \
-                     req->readlink_cap);                                       \
-        case VFS_BACKEND_OP_MKDIR:                                             \
-        case VFS_BACKEND_OP_CREATE:                                            \
-                EMIT("su", req->path, (u64)req->mode_arg);                     \
-        case VFS_BACKEND_OP_UNLINK:                                            \
-                EMIT("s", req->path);                                          \
-        case VFS_BACKEND_OP_RENAME:                                            \
-        case VFS_BACKEND_OP_LINK:                                              \
+#define VFS_BE_CASES(EMIT)                                                    \
+        case VFS_BACKEND_OP_LOOKUP:                                           \
+                EMIT("sp", req->path, req->ino_out);                          \
+        case VFS_BACKEND_OP_READ:                                             \
+                EMIT("pqqp", req->ino, req->offset, req->len, req->buf);      \
+        case VFS_BACKEND_OP_WRITE:                                            \
+                EMIT("pqqp", req->ino, req->offset, req->len, req->wbuf);     \
+        case VFS_BACKEND_OP_TRUNCATE:                                         \
+                EMIT("pq", req->ino, req->size_arg);                          \
+        case VFS_BACKEND_OP_FLUSH:                                            \
+                EMIT("p", req->ino);                                          \
+        case VFS_BACKEND_OP_READDIR:                                          \
+                EMIT("sqp", req->path, req->dir_index, req->dirent_out);      \
+        case VFS_BACKEND_OP_READLINK:                                         \
+                EMIT("spq", req->path, req->readlink_buf, req->readlink_cap); \
+        case VFS_BACKEND_OP_MKDIR:                                            \
+        case VFS_BACKEND_OP_CREATE:                                           \
+                EMIT("su", req->path, (u64)req->mode_arg);                    \
+        case VFS_BACKEND_OP_UNLINK:                                           \
+                EMIT("s", req->path);                                         \
+        case VFS_BACKEND_OP_RENAME:                                           \
+        case VFS_BACKEND_OP_LINK:                                             \
                 EMIT("ss", req->path, req->path2)
 
 i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
@@ -473,14 +475,15 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req)
                 return -LINUX_EINVAL;
         }
 
-#define VFS_BE_EMIT(fmt, ...)                                                  \
-        do {                                                                   \
-                ret = ipc_rpc_call_named_uninterruptible(                      \
-                        port, reply, opc, fmt, __VA_ARGS__);                   \
-                goto out;                                                      \
+#define VFS_BE_EMIT(fmt, ...)                                \
+        do {                                                 \
+                ret = ipc_rpc_call_named_uninterruptible(    \
+                        port, reply, opc, fmt, __VA_ARGS__); \
+                goto out;                                    \
         } while (0)
 
-        /* Blocking path (boot ping / pcache fill / kern_load). FSM listen uses nest_tx. */
+        /* Blocking path (boot ping / pcache fill / kern_load). FSM listen uses
+         * nest_tx. */
         switch (req->op) {
                 VFS_BE_CASES(VFS_BE_EMIT);
         default:
@@ -531,8 +534,8 @@ static ipc_rpc_coop_disp_t vfs_backend_ipc_coop_adapt(ipc_rpc_coop_job_t *job,
                         Thread_Base *peer = ipc_rpc_nest_peer_lookup(cookie);
 
                         if (!peer
-                            || !ipc_rpc_nest_reply_transfer(peer, cookie,
-                                                            result)) {
+                            || !ipc_rpc_nest_reply_transfer(
+                                    peer, cookie, result)) {
                                 pr_error("[vfs-be] nest reply transfer failed "
                                          "cookie=%llu peer=%p result=%ld\n",
                                          (unsigned long long)cookie,
@@ -553,8 +556,7 @@ static ipc_rpc_coop_disp_t vfs_backend_ipc_coop_adapt(ipc_rpc_coop_job_t *job,
 }
 
 void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
-                                      u32 service_id,
-                                      ipc_rpc_coop_queue_t *q,
+                                      u32 service_id, ipc_rpc_coop_queue_t *q,
                                       vfs_backend_service_fn service)
 {
         if (!listen_port_name || !q || !service) {
@@ -588,7 +590,8 @@ i64 vfs_backend_ipc_leaf_run(const char *port_name, const char *fstype,
                 return -LINUX_EINVAL;
         }
 
-        reg_ret = vfs_backend_ipc_register(port_name, fstype, caps, reg_flags);
+        reg_ret = vfs_backend_ipc_register(
+                port_name, fstype, caps, reg_flags, NULL);
         if (reg_ret < 0) {
                 return reg_ret;
         }
@@ -600,11 +603,10 @@ i64 vfs_backend_ipc_leaf_run(const char *port_name, const char *fstype,
 }
 
 error_t vfs_backend_ipc_leaf_spawn(const char *port_name,
-                                   const char *thread_name,
-                                   const char *log_tag, u32 *service_id_out,
+                                   const char *thread_name, const char *log_tag,
+                                   u32 *service_id_out,
                                    Thread_Base **thread_out,
-                                   void (*thread_entry)(void),
-                                   bool *once_done)
+                                   void (*thread_entry)(void), bool *once_done)
 {
         error_t err;
 
@@ -634,10 +636,10 @@ error_t vfs_backend_ipc_leaf_spawn(const char *port_name,
 }
 
 i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
-                             u32 caps, u32 reg_flags)
+                             u32 caps, u32 reg_flags, Thread_Base *data_thr)
 {
         Named_Message_Port_t *reply;
-        char tag[VFS_BACKEND_FSTYPE_MAX + 4];
+        char tag[PORT_NAME_LEN_MAX];
         size_t i;
         size_t j;
         const char *ft;
@@ -648,17 +650,22 @@ i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
         }
 
         /*
-         * Backends register concurrently at init: each needs its own reply
-         * port (vfs_cli_k_reg_<fstype>), not a shared singleton.
+         * Backends register concurrently: each needs its own reply port.
+         * Use the listen name so two vfat instances do not share reg_vfat.
          */
-        ft = fstype && fstype[0] ? fstype : "anon";
+        ft = port_name;
         i = 0;
         tag[i++] = 'r';
         tag[i++] = 'e';
         tag[i++] = 'g';
         tag[i++] = '_';
         for (j = 0; ft[j] && i + 1 < sizeof(tag); j++) {
-                tag[i++] = ft[j];
+                char c = ft[j];
+
+                tag[i++] = (c == '_' || (c >= 'a' && c <= 'z')
+                            || (c >= '0' && c <= '9')) ?
+                                   c :
+                                   '_';
         }
         tag[i] = '\0';
 
@@ -675,7 +682,8 @@ i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
                                                  port_name,
                                                  fstype ? fstype : "",
                                                  (u64)caps,
-                                                 (u64)reg_flags);
+                                                 (u64)reg_flags,
+                                                 data_thr);
 
         ref_put(&reply->refcount, free_named_message_port_ref);
         return ret;

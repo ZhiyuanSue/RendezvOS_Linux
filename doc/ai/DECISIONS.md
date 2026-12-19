@@ -5,6 +5,22 @@ Format: Context / Decision / Consequences.
 
 ---
 
+## 2026-12-19 | Mount model: path → longest-prefix mount; source selects FS instance
+
+- Context: Disk I/O for `/disk` already works, but backends are boot singletons. `mount` looks up the first port matching `fstype` and drops `source`. `/` and ramfs overlay bypass the mount table via `REG_ROOT` / `REG_OVERLAY`. Two FAT32 images would collide.
+- Decision: User-visible paths resolve **only** by longest-prefix mount. `fstype` selects the driver; `source` selects the device/instance. Boot still loads cpio/ramfs, then records them as mounts (`/` and overlay). A vfat mount binds a blk instance and a FAT instance for that device. `/` stays cpio until an explicit later pivot. Archived plan: [`MOUNT_PLAN.md`](../linux_compat/archive/MOUNT_PLAN.md).
+- Consequences: Do not pivot as part of M1–M3. M0–M3 landed 2026-12-19: per-device `blk_vdN_listen` / `fat_vdN_listen`, last vfat umount stops an unused FAT instance, dual disk `/disk`+`/disk2`. Live names in `PORT_NAMING.md` §4b; start/stop in `FAT32_FSM.md` / `BLKDEV_FSM.md`. Plan archived at `archive/MOUNT_PLAN.md`. `/` stays cpio until an explicit later pivot.
+
+---
+
+## 2026-12-19 | FSM: named listen for rendezvous; data thread inbox via exchanged Thread_Base
+
+- Context: Ports are rendezvous, not queues. A non-blocking data thread cannot be the recv waiter, so anonymous data ports forced either `try_send`/`try_recv` deadlock or an extra waiter thread. The data plane already uses a thread inbox for IRQ and nest replies.
+- Decision: **Data thread uses no port.** Control keeps the **named listen** for discovery, BIND/register, and public clients. Registration/BIND **exchanges the callee data `Thread_Base *` with refcount**. Steady-state FSM nest is `ipc_system_deliver_to(callee_data_thr)`. Nest replies / IRQ stay on the caller/data inbox. Sync leaves (cpio/ramfs) stay named-only.
+- Consequences: Canonical text in `IPC_RPC_FRAMEWORK.md` §3 and `FSM_SERVER.md`. Drop anon data ports and data-port waiters. Holders must `ref_get` / `ref_put` the exchanged thread.
+
+---
+
 ## 2026-12-17 | Servers are one directory per module; UT under `tests/`
 
 - Context: `servers/fs/` mashed VFS + all leaves; UT lived in a parallel `ut/<module>/` tree.
@@ -34,7 +50,15 @@ Format: Context / Decision / Consequences.
 - **Decision:** **VFS → nest → FAT → nest → Blk leaf → virtio**. Blk owns device. FAT serve: `ipc_rpc_coop_nested_call` + PARKED + resume. Nest reply peer via `ipc_rpc_nest_peer_lookup` (not hardcode VFS). Boot open may blocking-IPC once. Delete `vfs_blkdev.h`.
 - **Review notes (same day):** Job disk window must be per-cookie (not global); nest/`set_result` reply rules must match leaf adapt / `vfs_coop_finish`; nest-peer table short `cas_lock` only. Restarting sync `fat32_rofs_*` after each cluster fill was a temporary shape. **2026-12-18:** replaced by resumable `fat32_step_t` + one-cluster window. Must not reintroduce device mutexes.
 - **Review notes (misuse fixes):** (1) Never fall back nest reply to `vfs_server_thread_get` — leaf→leaf misdelivery wedges the real waiter. (2) `nested_call` soft `AGAIN` without `NESTED_*` must **not** set `waiting_blk` / PARKED as if nested (mirror `vfs_coop_issue_nested`). (3) Outer job with `@n` reply_port must finish via nest transfer, never `set_result` (poll would drop as “client gone”). (4) Restart+single-cluster window livelocks on multi-cluster dirs. Multi-slot window was the interim fix; 2026-12-18 step FSM makes one-cluster resume legal.
-- Consequences: See [`DISK_FAT32_PLAN.md`](../linux_compat/DISK_FAT32_PLAN.md) §0.1.
+- Consequences: Live layering now in [`FAT32_FSM.md`](../linux_compat/protocols/FAT32_FSM.md) / [`BLKDEV_FSM.md`](../linux_compat/protocols/BLKDEV_FSM.md). Historical plan: [`archive/DISK_FAT32_PLAN.md`](../linux_compat/archive/DISK_FAT32_PLAN.md) §0.1.
+
+## 2026-12-18 | FAT writes are the same resumable FSM jobs
+
+- Context: virtio/blk write already existed; FAT WRITE/TRUNC still replied `EROFS`. A blocking or restart-on-write path would reintroduce the banned leaf wait / single-window livelock.
+- Decision: CREATE/MKDIR/UNLINK/WRITE/TRUNC/FLUSH are `ipc_fsm_*` jobs on the FAT data thread. Parser cursor stays in `fat32_step_t`. Miss → nest `BLK_MSG_READ`; dirty window → nest `BLK_MSG_WRITE`; then resume. Record `step_done` before flushing a completed step. Nested parent LOOKUP reuses the job cursor (no second `fat32_step_t` on the 8KiB kstack). `/disk` writes route via `WRITE_SOURCE`; ramfs page cache still requires `WRITE_CACHE`.
+- Consequences: [`FAT32_FSM.md`](../linux_compat/protocols/FAT32_FSM.md). Pivot `/` onto disk and FAT `RENAME`/`LINK` remain open.
+
+---
 
 ## 2026-12-18 | FAT parser is a resumable step FSM
 
@@ -187,7 +211,7 @@ Format: Context / Decision / Consequences.
 ## 2026-12-08 | disk.img + FAT32; virtio layered (vq / transport / blk)
 
 - Context: Next mainline moves tests onto FAT32 `disk.img`. Core now has `pci_enable_resources` (IRQ-decoupled) and `madt_irq_route`; MSI/`_PRT` still out. Only virtio-blk is in scope first, but queues must serve later devices.
-- Decision: Mainline per [`DISK_FAT32_PLAN.md`](../linux_compat/DISK_FAT32_PLAN.md) **§0**: virtio-blk **poll** (x86 **virtio-pci** / aarch64 **virtio-mmio**); FAT32 RO at `/disk`. **Virtio split from day one** (§0.2): **core** (virtqueue + feature/status + cfg accessors) / **transport** (pci, mmio) / **device** (blk only). No full virtio bus registry yet. No device IRQ for bring-up; **no core change required** (`pci_enable_resources` + identity map BAR).
+- Decision: Mainline per archived [`DISK_FAT32_PLAN.md`](../linux_compat/archive/DISK_FAT32_PLAN.md) **§0**: virtio-blk **poll** (x86 **virtio-pci** / aarch64 **virtio-mmio**); FAT32 RO at `/disk`. **Virtio split from day one** (§0.2): **core** (virtqueue + feature/status + cfg accessors) / **transport** (pci, mmio) / **device** (blk only). No full virtio bus registry yet. No device IRQ for bring-up; **no core change required** (`pci_enable_resources` + identity map BAR).
 - Consequences: Do not block on E5 MSI/`_PRT`. Do not embed vq inside blk-only files. Later virtio-net/etc. add a device layer only. INTx optional later in the driver via `madt_irq_route`.
 
 ---

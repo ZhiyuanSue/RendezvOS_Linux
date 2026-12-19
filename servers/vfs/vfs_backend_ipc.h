@@ -41,7 +41,8 @@ i64 vfs_backend_ipc_call(vfs_backend_req_t *req);
 u32 vfs_backend_ipc_opcode(vfs_backend_op_t op);
 
 /*
- * FSM nested call: enqueue + try_send with @n token (no coop job).
+ * FSM nested call: deliver_to callee data thread (named try_send for
+ * sync leaves) with @n token (no coop job).
  * SUCCESS = in flight (wait BE_DONE); AGAIN = retry_send later.
  */
 error_t vfs_backend_ipc_nest_tx(ipc_rpc_nest_tx_t *tx, vfs_backend_req_t *req);
@@ -57,7 +58,7 @@ error_t vfs_backend_ipc_server_spawn(const char *port_name,
                                      void (*thread_entry)(void));
 
 i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
-                             u32 caps, u32 reg_flags);
+                             u32 caps, u32 reg_flags, Thread_Base *data_thr);
 
 /*
  * Leaf request–reply coop loop: decode via vfs_backend_ipc_rpc_handler then
@@ -67,8 +68,7 @@ i64 vfs_backend_ipc_register(const char *port_name, const char *fstype,
  * @q must be unique per server thread.
  */
 void vfs_backend_ipc_coop_server_loop(const char *listen_port_name,
-                                      u32 service_id,
-                                      ipc_rpc_coop_queue_t *q,
+                                      u32 service_id, ipc_rpc_coop_queue_t *q,
                                       vfs_backend_service_fn service);
 
 /*
@@ -82,10 +82,9 @@ i64 vfs_backend_ipc_leaf_run(const char *port_name, const char *fstype,
 
 /* Idempotent spawn used by DEFINE_INIT leaf backends. */
 error_t vfs_backend_ipc_leaf_spawn(const char *port_name,
-                                   const char *thread_name,
-                                   const char *log_tag, u32 *service_id_out,
+                                   const char *thread_name, const char *log_tag,
+                                   u32 *service_id_out,
                                    Thread_Base **thread_out,
-                                   void (*thread_entry)(void),
-                                   bool *once_done);
+                                   void (*thread_entry)(void), bool *once_done);
 
 #endif /* _VFS_BACKEND_IPC_H_ */

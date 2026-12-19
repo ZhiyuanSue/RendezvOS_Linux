@@ -10,9 +10,9 @@
 
 | 角色 | 行为 |
 |------|------|
-| **控制线程** | 阻塞 `recv` `vfs_listen` → `ipc_system_deliver_to(data)` |
-| **数据线程** | `ipc_fsm_data_loop`；同一 dispatch 处理 client 请求与 `VFS_MSG_BE_DONE` |
-| **Callee** | 已注册 backend（fat32 / cpio / ramfs / …） |
+| **控制线程** | 具名 `vfs_listen`：BIND 交出 VFS data 线程；syscall / UT 仍走 listen → data inbox |
+| **数据线程** | 无 port；`ipc_fsm_data_loop`；同一 dispatch 处理 client 请求与 `VFS_MSG_BE_DONE` |
+| **Callee** | 已注册 backend。FSM backend（fat32）register 时交出 data 线程，VFS nest `deliver_to` 该线程；cpio/ramfs 仍走具名 listen |
 
 客户端（用户态 syscall）可阻塞等 `vfs_cli_*` 回复；Server 本身不阻塞。
 
@@ -26,7 +26,7 @@
 |------|------|
 | `VFS_ST_IDLE` | job 不存在 / 已释放 |
 | `VFS_ST_RUN` | 本地推进（namespace prepare、symlink follow、page-cache hit、install fd…） |
-| `VFS_ST_WAIT_BE_SEND` | 已组 nest 请求，`try_send` 得 `AGAIN`；idle/下一消息时重试 |
+| `VFS_ST_WAIT_BE_SEND` | 已组 nest 请求，`deliver_to`/`try_send` 得 `AGAIN`；idle/下一消息时重试 |
 | `VFS_ST_WAIT_BE` | 请求已送达 callee，等 `VFS_MSG_BE_DONE`（nest resp） |
 | `VFS_ST_REPLY` | 即将 `send_reply` 给 client（瞬态 → 释放 → IDLE） |
 

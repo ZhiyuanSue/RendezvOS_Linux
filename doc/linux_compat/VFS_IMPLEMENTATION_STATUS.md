@@ -15,7 +15,7 @@
 | aarch64 user harness | **52/52** |
 | 命名空间 | 树形 `vfs_namespace` |
 | fd 表 | page_slice 容器 + server handle（方案 B） |
-| mount | 登记 + lookup 覆盖；**未**切换后端 |
+| mount | 路径只走 mount 表；`source` 选实例；按设备 `blk_vdN`/`fat_vdN`；最后一次 vfat umount 停无引用 FAT。pivot 仍后置 |
 | page cache | cpio 小文件读缓存 |
 
 ---

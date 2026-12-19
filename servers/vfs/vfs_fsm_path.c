@@ -9,6 +9,7 @@
 #include "vfs_kstat.h"
 #include "vfs_namespace.h"
 #include "vfs_open.h"
+#include "vfs_page_cache.h"
 #include "vfs_perm.h"
 #include "vfs_rpc.h"
 #include "vfs_mount.h"
@@ -21,15 +22,6 @@
 #include <rendezvos/mm/vmm.h>
 
 #define VFS_S_IFREG 0100000u
-
-static void vfs_fsm_adopt_path2(vfs_fsm_job_t *j)
-{
-        if (!j) {
-                return;
-        }
-        strncpy(j->path, j->path2, sizeof(j->path) - 1);
-        j->path[sizeof(j->path) - 1] = '\0';
-}
 
 typedef i64 (*vfs_fsm_twopath_prep_fn)(const char *oldpath, const char *newpath,
                                         const char **port_out, char *old_out,
@@ -280,7 +272,6 @@ static vfs_fsm_disp_t vfs_fsm_open_on_enoent(vfs_fsm_job_t *j)
                 j->mode = be_mode;
                 j->need_commit = need_commit;
                 vfs_fsm_job_set_port(j, port);
-                vfs_fsm_adopt_path2(j);
                 return vfs_fsm_park_or_eio(
                         j, VFS_BACKEND_OP_MKDIR, VFS_STEP_MKDIR_BE);
         }
@@ -300,8 +291,6 @@ static vfs_fsm_disp_t vfs_fsm_open_on_enoent(vfs_fsm_job_t *j)
         }
         j->mode = be_mode;
         vfs_fsm_job_set_port(j, port);
-        vfs_fsm_adopt_path2(j);
-        j->path2[0] = '\0';
         if (prep == 2) {
                 j->need_commit = false;
                 return vfs_fsm_park_or_eio(j,
@@ -380,7 +369,6 @@ vfs_fsm_disp_t vfs_fsm_start_path(vfs_fsm_job_t *j)
                 j->mode = be_mode;
                 j->need_commit = need_commit;
                 vfs_fsm_job_set_port(j, port);
-                vfs_fsm_adopt_path2(j);
                 return vfs_fsm_park_or_eio(
                         j, VFS_BACKEND_OP_MKDIR, VFS_STEP_MKDIR_BE);
         }
@@ -400,7 +388,6 @@ vfs_fsm_disp_t vfs_fsm_start_path(vfs_fsm_job_t *j)
                         vfs_fsm_finish(j, prep);
                         return VFS_FSM_DONE;
                 }
-                vfs_fsm_adopt_path2(j);
                 j->need_commit = need_commit;
                 if (!need_backend) {
                         vfs_fsm_finish(j,
@@ -433,7 +420,8 @@ vfs_fsm_disp_t vfs_fsm_start_path(vfs_fsm_job_t *j)
         if (j->kind == VFS_KIND_MOUNT) {
                 bool need_mkdir = false;
 
-                prep = vfs_mount_register_prepare(j->path,
+                prep = vfs_mount_register_prepare(j->source,
+                                                  j->path,
                                                   j->path2,
                                                   j->count,
                                                   &port,
@@ -449,12 +437,22 @@ vfs_fsm_disp_t vfs_fsm_start_path(vfs_fsm_job_t *j)
                         return VFS_FSM_DONE;
                 }
                 if (!need_mkdir) {
-                        (void)vfs_mount_apply_cover(j->path, true);
+                        if ((j->count & VFS_MOUNT_OVERLAY) == 0
+                            && !vfs_path_is_root(j->path)) {
+                                (void)vfs_mount_apply_cover(j->path, true);
+                        }
                         vfs_fsm_finish(j, 0);
                         return VFS_FSM_DONE;
                 }
                 j->mode = 0755u | 0040000u;
                 vfs_fsm_job_set_port(j, port);
+                if (!vfs_mount_backend_path(j->path,
+                                            port,
+                                            j->path2,
+                                            sizeof(j->path2))) {
+                        vfs_fsm_finish(j, -LINUX_ENAMETOOLONG);
+                        return VFS_FSM_DONE;
+                }
                 return vfs_fsm_park_or_eio(
                         j, VFS_BACKEND_OP_MKDIR, VFS_STEP_MKDIR_BE);
         }
@@ -581,6 +579,7 @@ void vfs_fsm_resume_path(vfs_fsm_job_t *j,
                         return;
                 }
                 j->ino.size = 0;
+                vfs_page_cache_drop(j->ino.path);
                 ret = vfs_open_install(&j->ino, j->flags);
                 vfs_fsm_finish(j, ret);
                 return;

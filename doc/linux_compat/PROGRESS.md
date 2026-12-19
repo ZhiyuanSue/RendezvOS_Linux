@@ -1,7 +1,7 @@
 # Linux 兼容层 — 进展与追溯索引
 
 > **Purpose**: 单一入口，把 **路线图 → 实现状态 → 验证证据 → 决策** 串起来。  
-> **Last updated**: 2026-12-18（**FAT 步进 FSM** + x86_64/aarch64 `/disk` `run_all` 53/53；排队见 [`NEXT_PLAN.md`](NEXT_PLAN.md)）
+> **Last updated**: 2026-12-19（mount M0–M3 按设备实例 + 双盘；x86_64 + aarch64 `run_all` 53/53，`SERVER_UT` 103/103）
 
 ---
 
@@ -42,7 +42,7 @@ doc/ai/DECISIONS.md      非显然设计选择（ADR-lite）
 | **3** | ⚠️ **够用 / 有债** | execve（VFS 路径 + PID1 `replace_image`；envp/de_thread 仍缺） | [`EXECVE_IMPLEMENTATION_STATUS.md`](EXECVE_IMPLEMENTATION_STATUS.md) |
 | **3.5** | ✅ | time 子系统 | 设计归档 [`archive/TIME_SUBSYSTEM_PLAN.md`](archive/TIME_SUBSYSTEM_PLAN.md)；polish → §P4 |
 | **4** | ✅ **busybox 基线** | VFS + initramfs + 动态表 + cd/leaf RPC | [`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md) · 演进 [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md) |
-| **5** | 🔧 **进行中** | M3：futex ✅；盘：**D0–D3 ✅** + FAT **步进 FSM ✅**（virtio + Blk/FAT leaf nest + 测例外置 `/disk`） | [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md) §1 · [`NEXT_PLAN.md`](NEXT_PLAN.md) |
+| **5** | 🔧 **进行中** | M3：futex ✅；盘：**D0–D3 ✅** + FAT **步进 FSM ✅** + **可写 ✅**；mount **M0–M3 ✅**（按设备实例 + 双盘） | [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md) · [`archive/DISK_FAT32_PLAN.md`](archive/DISK_FAT32_PLAN.md) · [`NEXT_PLAN.md`](NEXT_PLAN.md) |
 
 **里程碑（GOALS）**：[`GOALS_AND_CORE_CONTRACT.md`](GOALS_AND_CORE_CONTRACT.md) **M2** 已达成；**M3** 进行中（futex 可用；pthread/动态链接仍远）。
 
@@ -53,8 +53,8 @@ doc/ai/DECISIONS.md      非显然设计选择（ADR-lite）
 | 证据 | 结果 |
 |------|------|
 | Cross-arch harness（正式） | 2026-07-09 x86_64 + aarch64 **52/52** → [`CROSS_ARCH_VERIFICATION_LOG.md`](CROSS_ARCH_VERIFICATION_LOG.md) |
-| busybox `run_all`（**盘上** `/disk/tests`） | 2026-12-18 x86_64 + aarch64 **`pass=53 fail=0`**（默认 `CMDLINE=sh /disk/tests/run_all.sh`，SMP=4；FAT 步进 FSM 之后） |
-| Server UT（`SERVER_UT=1`） | 2026-12-18 x86_64 + aarch64 **`pass=74 fail=0 skip=6`**，FAT 全 opcode PASS |
+| busybox `run_all`（**盘上** `/disk/tests`） | 2026-12-18 x86_64 + aarch64 **`pass=53 fail=0`**（默认 `CMDLINE=sh /disk/tests/run_all.sh`，SMP=4；FAT 可写之后） |
+| Server UT（`SERVER_UT=1`） | 2026-12-18 x86_64 + aarch64 **`pass=93 fail=0 skip=6`**，FAT CREATE/WRITE/TRUNC/UNLINK/MKDIR PASS |
 
 **RPC 运行时（现行）**: blk / fat / vfs = **`ipc_fsm_*` 控制+数据**（协议见 `*_FSM.md`）；无等待 leaf（cpio/ramfs）= `ipc_rpc_coop_server_loop`；clean = `ipc_server_coop_loop`。权威：[`protocols/FSM_SERVER.md`](protocols/FSM_SERVER.md) · [`protocols/IPC_RPC_FRAMEWORK.md`](protocols/IPC_RPC_FRAMEWORK.md)。
 
@@ -85,11 +85,11 @@ doc/ai/DECISIONS.md      非显然设计选择（ADR-lite）
 
 ### P2 — VFS 演进（可选，见 EVOLUTION）
 
-busybox 已用路径齐；剩余多为：`/dev/*`、mount 真切换后端、statx、symlink、readdir/tombstone、O_DIRECT 等。权威：[`VFS_EVOLUTION.md`](VFS_EVOLUTION.md)。
+busybox 已用路径齐。lookup 只走 mount 表；`source` 选实例；按设备 blk/FAT；双盘。其它：`/dev/*`、statx、symlink、readdir/tombstone、O_DIRECT、pivot `/`。权威：[`VFS_ARCHITECTURE.md`](VFS_ARCHITECTURE.md) · [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md)。
 
 ### P3 — Phase 5 / M3（盘主线已闭环；其它仍开）
 
-**盘 D0–D3 ✅**（2026-12-15）+ **FAT 步进 FSM ✅**（2026-12-18）：VFS → nest → FAT → nest → Blk → virtio；测例在 `disk.img`；默认 `CMDLINE=sh /disk/tests/run_all.sh`。权威：[`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)。剩余盘债：FAT 仍只读、mount 真切换、后置设备。
+**盘 D0–D3 ✅**（2026-12-15）+ **FAT 步进 FSM ✅** + **FAT 可写 ✅**（2026-12-18）：VFS → nest → FAT → nest → Blk → virtio；测例在 `disk.img`；默认 `CMDLINE=sh /disk/tests/run_all.sh`。方案已归档：[`archive/DISK_FAT32_PLAN.md`](archive/DISK_FAT32_PLAN.md)。live 分层：[`protocols/FAT32_FSM.md`](protocols/FAT32_FSM.md) / [`protocols/BLKDEV_FSM.md`](protocols/BLKDEV_FSM.md)。mount 方案已归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。剩余盘债：pivot `/` 到盘、FAT `RENAME`/`LINK`、后置设备。
 
 对照 `syscall_entry.c`（已接线 ≠ 完整语义；**不挡盘主线**）：
 
@@ -114,8 +114,9 @@ busybox 已用路径齐；剩余多为：`/dev/*`、mount 真切换后端、stat
 
 ```text
 ✅ busybox + RPC + futex；✅ D0–D3 盘（FAT nest FSM + 步进解析 + /disk run_all）
-下一刀 → NEXT_PLAN.md：M3 其它
-后置：FAT 可写、swap、其它 virtio 设备、AHCI/NVMe、MSI
+下一刀 → NEXT_PLAN.md：M3 其它（socket / 动态链接 / futex shared）
+其后：M3 其它
+后置：pivot `/` 到盘、swap、其它 virtio 设备、AHCI/NVMe、MSI
 ```
 
 ---
@@ -130,7 +131,8 @@ busybox 已用路径齐；剩余多为：`/dev/*`、mount 真切换后端、stat
 | Time | [`archive/TIME_SUBSYSTEM_PLAN.md`](archive/TIME_SUBSYSTEM_PLAN.md) | §P4 polish | #16–#20 |
 | VFS | [`VFS_ARCHITECTURE.md`](VFS_ARCHITECTURE.md) | [`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md) · [`VFS_EVOLUTION.md`](VFS_EVOLUTION.md) | busybox gate |
 | Busybox / boot | [`BOOT_PATH_EVOLUTION.md`](BOOT_PATH_EVOLUTION.md) | [`NEXT_PLAN.md`](NEXT_PLAN.md) | 盘上 `run_all` **53/53**（x86_64 + aarch64，2026-12-18） |
-| Disk / virtio | [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md) | §1 **D0–D3 ✅** + 步进 FSM | x86_64 + aarch64 `/disk` `pass=53 fail=0` |
+| Disk / virtio | [`archive/DISK_FAT32_PLAN.md`](archive/DISK_FAT32_PLAN.md) | [`protocols/FAT32_FSM.md`](protocols/FAT32_FSM.md) · [`protocols/BLKDEV_FSM.md`](protocols/BLKDEV_FSM.md) | x86_64 + aarch64 `/disk` `pass=53 fail=0` |
+| Mount / 后端 | [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md) | M0–M3 ✅ | x86_64 + aarch64 `run_all` 53/53；`SERVER_UT` 103/103 |
 | futex | DECISIONS 2026-12-03 | `linux_layer/sync/sys_futex.c` | `test_futex_basic` PASS |
 | IPC RPC | [`protocols/IPC_RPC_FRAMEWORK.md`](protocols/IPC_RPC_FRAMEWORK.md) | 三形态 ✅ | — |
 | MM | [`MM_AND_COW.md`](MM_AND_COW.md) | Phase 1 + radix | #35 brk 等 |
@@ -163,7 +165,8 @@ busybox 已用路径齐；剩余多为：`/dev/*`、mount 真切换后端、stat
 | 主题 | 要点 |
 |------|------|
 | **core** | HEAD gitlink **`e7cdc09`**；工作区 **`v0.1.2`**（`e4dbda9`），未由本批提交钉扎 |
-| **盘/FAT** | **D0–D3 ✅** + blk/fat/vfs `ipc_fsm_*` + **FAT 步进 FSM**；测例在 `disk.img`→`/disk/tests`；默认镜像不链 `servers/*/tests` |
-| 验证 | 2026-12-18 x86_64 + aarch64 盘上 **`pass=53 fail=0`**；`SERVER_UT=1` **ALL PASS** |
+| **盘/FAT** | **D0–D3 ✅** + blk/fat/vfs `ipc_fsm_*` + **FAT 步进 FSM** + **FAT 可写**；方案已归档 `archive/DISK_FAT32_PLAN.md`；测例在 `disk.img`→`/disk/tests` |
+| **mount** | M0–M3 落地：mount 表路由、source、按设备 blk/FAT、umount 停无引用 FAT、双盘 |
+| 验证 | 2026-12-19 x86_64 + aarch64 盘上 **`pass=53 fail=0`**；`SERVER_UT=1` **`pass=103 fail=0 skip=0`** |
 
 **下一刀**：见 [`NEXT_PLAN.md`](NEXT_PLAN.md)（M3 其它）。

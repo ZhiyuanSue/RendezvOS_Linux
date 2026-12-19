@@ -47,16 +47,36 @@ core 只提供 IPC 原语（`send_msg` / `recv_msg` / `ipc_try_*` / `ipc_transfe
 
 **禁止**在数据线程控制流里写「这是上级来的 / 这是下级回的」两套阻塞逻辑；只按 **opcode / 消息布局** 决定进入哪条状态迁移。
 
-### 3. 控制线程 + 数据线程
+### 3. 控制线程 + 数据线程（port 会合 / 线程直达）
 
-| 线程 | 职责 | 阻塞 |
-|------|------|------|
-| **数据线程** | 唯一业务处理循环：从本线程消息队列取消息 → 按编码推进状态机 → 可能向下发消息（附带续跑上下文）→ **不阻塞**，继续取下一条 | 仅当 inbox 空时可 `schedule`（或将来 core 提供的 inbox wait）；**禁止** `recv_msg(reply)` / 阻塞等设备完成 |
-| **控制线程** | 对端发现与注册：在注册用 port 上**阻塞** `recv`，接收 callee 登记，使 Server 持有「可调用的下级」集合（线程指针 + 引用），并与数据线程共享该表 | 可以阻塞在注册 port 上 |
+core 的 port 是 **会合点**，不是队列。数据线程按 FSM 不得阻塞 `recv`，因此 **数据线程不持有、不接收任何 port**。数据线程只吃自己的 **inbox 队列**。
 
-**Caller 身份**：写在**业务消息**里交给数据线程（内核线程直接传 `Thread_Base *` + 引用计数即可），**不经控制线程**。控制线程只服务「谁可以当我的 callee」的注册，不参与每条业务请求的身份解析。
+| 线程 | 端点 | 职责 | 阻塞 |
+|------|------|------|------|
+| **控制线程** | **具名** listen，注册进 `global_port_table` | 发现与绑定。阻塞 `recv`。处理 `IPC_FSM_OP_BIND`：回复 `"pu"`（data `Thread_Base *` + listen `service_id`）。公开 client 消息转到 data inbox。 | 可以阻塞在具名 listen 上 |
+| **数据线程** | **无 port**；只有线程 inbox | 唯一业务循环：`dequeue_recv_msg` → 按编码推进状态机 → 对已登记 callee **`ipc_system_deliver_to(callee_data_thr)`** → **不阻塞** | 仅 inbox 空时可 `schedule`；**禁止**任何 `recv_msg` / 等设备 |
 
-**已知对端投递**（control→data、或 data→已登记 callee）：优先用 core 的线程直达原语（`ipc_system_deliver_to` / 在已 `enqueue` 后的 `ipc_transfer_message` 等），避免无必要的 listen-port 会合；**禁止**对 `dequeue_recv_msg` 得到的 `Message_t` 再 `enqueue_msg_for_send`（MSQ 假出队，见 core IPC 文档）。
+**Port 与线程（分工）**
+
+1. **具名 port = 会合 + 目录项。** 只用于发现、BIND/register、以及只知道名字的公开 client（syscall / `SERVER_UT`）。控制线程堵在该口上，一次会合取一条。  
+2. **数据线程不是 port 端点。** 不创建匿名 data port，不 `try_recv`，不需要 data-port waiter。  
+3. **登记 / BIND 时交换数据线程。** callee 把本端 data `Thread_Base *` 交给 caller，双方对该线程 `ref_get`；放下时 `ref_put(..., free_thread_ref)`。之后 Server 间业务 **不得**再向对方具名 listen `try_send`。  
+4. **稳态投递**：持有 callee data 线程后，用 `ipc_system_deliver_to` 把请求放进对方 inbox。inbox 是队列，不要求对方正在 `recv`。  
+5. 未持有对方 data 线程引用的内核线程，不能直达该数据 inbox。具名 listen 仍是公开入口：控制线程收下后 `deliver_to(data)`。
+
+**入站三条路（调度上一视同仁，靠 opcode 区分）**
+
+| 来源 | 到达方式 |
+|------|----------|
+| 已 BIND / 已登记的内核 caller | `ipc_system_deliver_to(callee data_thr)` → data inbox |
+| 公开 client（syscall / UT） | 具名 listen → 控制线程 → `deliver_to(data inbox)` |
+| 下级回复 / IRQ / hang timer | nest transfer 或 `ipc_fsm_post_to_data` → data inbox |
+
+**Caller 身份**：写在**业务消息**里交给数据线程，**不经控制线程**做每条请求的身份解析。控制线程负责 BIND / 交出 data 线程。
+
+**已知对端投递**（control→data、nest 请求/回复、IRQ）：用 `ipc_system_deliver_to` / `ipc_transfer_message`。**禁止**对 `dequeue_recv_msg` 得到的 `Message_t` 再 `enqueue_msg_for_send`。`deliver_to` 走 `send_pending_msg`，不要先 `enqueue_msg_for_send`。
+
+**同步无等待 leaf**（cpio / ramfs）仍可只挂具名 listen + `ipc_rpc_coop_server_loop`；它们没有独立 data 线程可交换，VFS nest 继续走具名 `try_send`。
 
 ### 4. 状态机怎么写（核心）
 
@@ -94,10 +114,10 @@ loop:
 |------|---------|
 | 编码请求/回复 | kmsg + 序列化载荷（opcode 区分「新请求」vs「续跑/下级回复」） |
 | 本线程取消息 | `dequeue_recv_msg`（数据平面主循环） |
-| 准备发送 | `enqueue_msg_for_send` 等（再 transfer / port send） |
-| 已知线程投递 | `ipc_system_deliver_to` / `ipc_transfer_message` |
-| Port 会合（注册、外部 client） | `send_msg` / `recv_msg` / `ipc_try_*` + named port |
-| 引用与生命周期 | 消息内携带的 `Thread_Base *` 必须配对 `ref_get` / `ref_put` |
+| 具名会合发送 | `enqueue_msg_for_send` 再 named `send` / `try_send`（仅 listen / reply / 同步 leaf） |
+| 已知线程投递 | `ipc_system_deliver_to` / `ipc_transfer_message`（FSM nest 请求与回复、IRQ、control→data） |
+| 具名发现 / BIND / 公开 client | named `send_msg` / `recv_msg` |
+| 引用与生命周期 | 交换来的 data `Thread_Base *` 必须配对 `ref_get` / `ref_put(..., free_thread_ref)` |
 
 本规范**不**规定必须沿用现有 `@n` / `ipc_rpc_coop_*` 符号；那些是过渡实现。新代码与返工应以本节状态机为准，用 core 原语搭控制/数据线程与消息续跑。
 
@@ -108,6 +128,10 @@ loop:
 - [ ] 用「谁发给我」分支两套阻塞路径，而不是统一 inbox + 消息编码  
 - [ ] 续跑上下文只活在栈上、向下调用后栈已展开却仍假设能恢复  
 - [ ] 控制线程参与每条业务请求的 caller 识别  
+- [ ] FSM Server 间 nest 仍向对方具名 listen `try_send`，而不持有对方 data 线程  
+- [ ] 数据线程创建或接收任何 port  
+- [ ] 交换 `Thread_Base *` 后不加引用，或放下时不 `ref_put`  
+- [ ] `deliver_to` 之前对同一条消息 `enqueue_msg_for_send`  
 - [ ] per-message OS worker pool  
 
 ---
@@ -125,12 +149,14 @@ loop:
 
 **FSM 控制+数据约定**
 
-1. control：`gen_thread` 拉起 data 后，阻塞 `recv` listen → `ipc_system_deliver_to(data)`。  
-2. data：`dequeue_recv_msg`；空则 optional idle → `schedule()`；等事件只靠 inbox 消息（nest resp / IRQ_DONE）。  
-3. **禁止**对 `dequeue_recv_msg` 得到的 `Message_t` 再 `enqueue_msg_for_send`。  
-4. 对**用户** client 的最终回包仍可用 reply-port（用户线程允许阻塞等）；叶→中间用 nest transfer（`ipc_rpc_reply_to_caller`）。
+1. data：循环只 `dequeue` inbox；空则 optional idle → `schedule()`。等事件只靠 inbox 消息。数据线程不碰 port。  
+2. control：`gen_thread` 拉起 data 后，阻塞 `recv` 具名 listen。`IPC_FSM_OP_BIND` 回复 data `Thread_Base *`；其余公开 client 消息 `ipc_system_deliver_to(data)`。  
+3. Server 间：caller 在进 data loop **之前** BIND 或经 register 拿到 callee data 线程（并 `ref_get`）；nest 用 `ipc_rpc_nest_tx_start_thr` + `deliver_to`。  
+4. **禁止**对 `dequeue_recv_msg` 得到的 `Message_t` 再 `enqueue_msg_for_send`。  
+5. **禁止** data loop 内 `ipc_fsm_bind_named`（阻塞 RPC）。  
+6. 对**用户** client 的最终回包仍可用 reply-port；叶→中间用 nest transfer（`ipc_rpc_reply_to_caller`）。
 
-**`send_owner`：** 至多一条 in-flight nest `try_send`（per Server）。
+**`send_owner`：** 至多一条 in-flight nest 投递（per Server）。`deliver_to` 占用本线程 `send_pending_msg`。
 
 ---
 
@@ -164,6 +190,8 @@ static ipc_fsm_server_t g_fsm;
 
 static void data_entry(void)
 {
+        g_fsm.data_thr = get_cpu_current_thread();
+        /* optional: register / BIND callee, still before the loop */
         ipc_fsm_data_loop(&g_fsm, dispatch, NULL, idle_or_NULL);
 }
 

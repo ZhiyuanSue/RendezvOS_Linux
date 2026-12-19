@@ -102,7 +102,22 @@ Client **不**编码 cpu：reply 跟进程走，不跟某核的 server 实例绑
 - **可以**每核一条 server 线程都挂在该 port 上 `recv`（clean 正是如此：跨核处理退出清理）；
 - worker 若仍 per-CPU pool，work-port **仍必须**带 cpu：`{service}_c{cpu}_w{wid}`（pool 跨核共享全局表，不带 cpu 必撞）。禁止「每核私有 pool + 共享 listen」却用 pending 冒充派发成功。
 
-新服务默认走 **§3.1 per-CPU listen**；选 global 要在 [`DECISIONS.md`](../ai/DECISIONS.md) 或该服务协议里记一笔理由。
+新服务默认走 **§3.1 per-CPU listen**；选 global 要在 [`DECISIONS.md`](../../ai/DECISIONS.md) 或该服务协议里记一笔理由。
+
+### 4b. 按设备实例的 listen
+
+blk / FAT **不是**全机一个服务：一块盘一个实例。身份用设备名，不用 cpu：
+
+```text
+{service}_{dev}_listen
+```
+
+| 端点 | 名字 |
+|------|------|
+| blk vd0 / vd1 | `blk_vd0_listen` / `blk_vd1_listen` |
+| FAT vd0 / vd1 | `fat_vd0_listen` / `fat_vd1_listen` |
+
+这是 §4 全局 listen 的设备变体：每实例一个 listen；**数据线程仍无 port**。cpio / ramfs 仍用历史名 `vfs_cpio_backend_port` / `vfs_ramfs_backend_port`。
 
 ---
 
@@ -127,7 +142,9 @@ Client **不**编码 cpu：reply 跟进程走，不跟某核的 server 实例绑
 | vfs listen | `vfs_listen` | 绑 VFS service CPU（§4） |
 | vfs client | `vfs_cli_{pid}` | 用户进程 → VFS |
 | vfs kernel client | `vfs_cli_k_srv` | VFS → backend（listen 串行） |
-| vfs kernel client | `vfs_cli_k_reg_{fstype}` | backend register → VFS（每后端一端口） |
+| vfs kernel client | `vfs_cli_k_reg_<listen>` | backend register → VFS（每 listen 一端口，避免两块 vfat 撞 `reg_vfat`） |
+| blk / FAT listen | `blk_vdN_listen` / `fat_vdN_listen` | **§4b 按设备实例**；数据线程无 port |
+| vfs SERVER_UT client | `vfs_cli_ut_{tid}_{seq}` | 内核测例；按 kernel client 处理，pid 0 |
 | kernel listen | `kernel_port` | core 字面量；登记为 singleton，暂不改名 |
 
 辅助拼装：`include/linux_compat/ipc/port_naming.h` + `ipc_port_name_*`（`linux_layer/ipc/rpc.c`）。
@@ -152,3 +169,5 @@ Client **不**编码 cpu：reply 跟进程走，不跟某核的 server 实例绑
 ## 8. 一句话
 
 **Port 名 = 服务身份的字符串编码：先定 `(service, cpu, local_id)`（或 client 的 caller id），再按 `service_c{cpu}[_w{wid}]` / `service_cli_{id}` 拼出来。**
+
+FSM **数据线程不使用 port**。具名 listen 只用于发现、BIND 与公开 client；Server 间业务能力是 BIND/register 交出的 data `Thread_Base *`。BIND 临时 reply 名：`fsm_cli_k_<tid>`。

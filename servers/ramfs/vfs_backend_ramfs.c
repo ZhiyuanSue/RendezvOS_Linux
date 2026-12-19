@@ -253,7 +253,7 @@ static void vfs_ramfs_thread_entry(void)
                 VFS_BACKEND_FSTYPE_RAMFS,
                 VFS_BACKEND_CAP_READ_SOURCE | VFS_BACKEND_CAP_WRITE_SOURCE
                         | VFS_BACKEND_CAP_WRITE_CACHE,
-                VFS_BACKEND_REG_OVERLAY,
+                0,
                 vfs_ramfs_service_id,
                 &vfs_ramfs_coop_q,
                 vfs_backend_ramfs_service);

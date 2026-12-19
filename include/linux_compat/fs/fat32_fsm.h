@@ -19,6 +19,10 @@
 #define FAT_MSG_TRUNC   ((u32)(IPC_FSM_FAT_OPC_BASE + 3u))
 #define FAT_MSG_FLUSH   ((u32)(IPC_FSM_FAT_OPC_BASE + 4u))
 #define FAT_MSG_READDIR ((u32)(IPC_FSM_FAT_OPC_BASE + 5u))
+#define FAT_MSG_READLINK ((u32)(IPC_FSM_FAT_OPC_BASE + 6u))
+#define FAT_MSG_MKDIR   ((u32)(IPC_FSM_FAT_OPC_BASE + 7u))
+#define FAT_MSG_CREATE  ((u32)(IPC_FSM_FAT_OPC_BASE + 8u))
+#define FAT_MSG_UNLINK  ((u32)(IPC_FSM_FAT_OPC_BASE + 9u))
 
 /* Blk completion: same wire as ipc_rpc nest reply. */
 #define FAT_MSG_BLK_DONE IPC_RPC_NEST_RESP_OPCODE

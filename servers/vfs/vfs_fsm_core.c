@@ -253,7 +253,7 @@ error_t vfs_fsm_issue_be(vfs_fsm_job_t *j, vfs_backend_op_t op,
                 req.readlink_cap = sizeof(j->path2);
                 break;
         default:
-                req.path = j->path;
+                req.path = j->path2[0] ? j->path2 : j->path;
                 break;
         }
         return vfs_fsm_nest_with_req(j, &req, step);

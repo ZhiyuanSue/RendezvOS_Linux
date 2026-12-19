@@ -88,15 +88,20 @@ ROOT_UT_STAMP := $(ROOT_BUILD_DIR)/.server_ut_$(SERVER_UT)
 
 # FAT32 test disk (virtio-blk). Built from build/disk_root/ by `make disk`.
 DISK_IMG ?= $(ROOT_BUILD_DIR)/disk.img
+DISK2_IMG ?= $(ROOT_BUILD_DIR)/disk2.img
 EXTRA_QEMU_FLAGS ?=
 ifeq ($(ARCH),x86_64)
 EXTRA_QEMU_FLAGS += -drive file=$(DISK_IMG),if=none,format=raw,id=vd0
 EXTRA_QEMU_FLAGS += -device virtio-blk-pci,drive=vd0,disable-legacy=on
+EXTRA_QEMU_FLAGS += -drive file=$(DISK2_IMG),if=none,format=raw,id=vd1
+EXTRA_QEMU_FLAGS += -device virtio-blk-pci,drive=vd1,disable-legacy=on
 else ifeq ($(ARCH),aarch64)
 EXTRA_QEMU_FLAGS += -drive file=$(DISK_IMG),if=none,format=raw,id=vd0
 # Default QEMU virtio-mmio is legacy (v1); driver also accepts modern
 # (-global virtio-mmio.force-legacy=false) without Makefile changes.
 EXTRA_QEMU_FLAGS += -device virtio-blk-device,drive=vd0
+EXTRA_QEMU_FLAGS += -drive file=$(DISK2_IMG),if=none,format=raw,id=vd1
+EXTRA_QEMU_FLAGS += -device virtio-blk-device,drive=vd1
 endif
 
 CORE_BUILD_ARGS := ARCH=$(ARCH) SMP=$(SMP) MEM_SIZE=$(MEM_SIZE) DBG=$(DBG) DUMP=$(DUMP) CMDLINE="$(RUN_CMDLINE)"
@@ -125,6 +130,9 @@ root_dirs:
 disk: root_dirs
 	@test -d $(ROOT_BUILD_DIR)/disk_root/tests || (echo "ERROR: $(ROOT_BUILD_DIR)/disk_root/tests missing — run make user ARCH=$(ARCH) first" && exit 1)
 	@python3 $(ROOT_DIR)/script/rootfs/build_disk.py $(ROOT_BUILD_DIR)/disk_root $(DISK_IMG) 64
+	@mkdir -p $(ROOT_BUILD_DIR)/disk2_root
+	@printf 'vd1\n' > $(ROOT_BUILD_DIR)/disk2_root/whoami
+	@python3 $(ROOT_DIR)/script/rootfs/build_disk.py $(ROOT_BUILD_DIR)/disk2_root $(DISK2_IMG) 16
 
 config: clean root_dirs
 	@if [ -z "$(ARCH)" ]; then echo "ARCH is required, for example: make ARCH=x86_64 config"; exit 1; fi
@@ -192,6 +200,7 @@ build_lib: have_user_payload rootfs_pack disk $(ROOT_OBJECTS) $(ROOT_ROOTFS_CPIO
 
 run: build
 	@test -f "$(DISK_IMG)" || (echo "ERROR: DISK_IMG missing: $(DISK_IMG)" && exit 1)
+	@test -f "$(DISK2_IMG)" || (echo "ERROR: DISK2_IMG missing: $(DISK2_IMG)" && exit 1)
 	@$(MAKE) -C $(CORE_DIR) run $(CORE_BUILD_ARGS)
 
 show_config:

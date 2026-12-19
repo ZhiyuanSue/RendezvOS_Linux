@@ -49,9 +49,10 @@ struct virtio_mmio_priv {
         u32 version; /* 1 = legacy QueuePFN; ≥2 = modern split rings */
 };
 
-static struct virtio_device g_mmio_vdev;
-static struct virtio_mmio_priv g_mmio_priv;
-static struct virtqueue *g_mmio_vqs[1];
+static struct virtio_device g_mmio_vdev[VIRTIO_TRANSPORT_SLOT_MAX];
+static struct virtio_mmio_priv g_mmio_priv[VIRTIO_TRANSPORT_SLOT_MAX];
+static struct virtqueue *g_mmio_vqs[VIRTIO_TRANSPORT_SLOT_MAX][1];
+static bool g_mmio_slot_used[VIRTIO_TRANSPORT_SLOT_MAX];
 
 static u32 mmio_readl(struct virtio_mmio_priv *p, u32 off)
 {
@@ -263,67 +264,204 @@ static const struct virtio_config_ops virtio_mmio_ops = {
         .ack_irq = mmio_ack_irq,
 };
 
-error_t virtio_mmio_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+/*
+ * QEMU virt assigns virtio-mmio from the high end: first -device gets the
+ * highest address. DTB and device_find_matching walk low address first, so
+ * bind by descending MMIO phys to keep QEMU attach order (vd0, vd1, ...).
+ */
+#define VIRTIO_MMIO_CAND_MAX 32u
+
+struct mmio_cand {
+        struct device_node *dev;
+        paddr phys;
+        u32 version;
+        bool prep;
+};
+
+static void mmio_cand_unprep(struct mmio_cand *c, u32 n, struct device_node *keep)
+{
+        u32 i;
+
+        for (i = 0; i < n; i++) {
+                if (c[i].prep && c[i].dev != keep) {
+                        (void)device_unprepare(c[i].dev);
+                        c[i].prep = false;
+                }
+        }
+}
+
+static void mmio_cand_sort_desc(struct mmio_cand *c, u32 n)
+{
+        u32 i, j;
+
+        for (i = 1; i < n; i++) {
+                struct mmio_cand t = c[i];
+
+                j = i;
+                while (j > 0 && c[j - 1].phys < t.phys) {
+                        c[j] = c[j - 1];
+                        j--;
+                }
+                c[j] = t;
+        }
+}
+
+static bool mmio_node_is_id(struct device_node *dev, u32 virtio_device_id,
+                            paddr *phys_out, u32 *version_out,
+                            volatile u32 **base_out, u64 *len_out)
+{
+        struct virtio_mmio_priv tmp;
+        struct dev_mmio *mmio;
+        u32 magic, version, devid;
+
+        if (device_prepare(dev, 0) != REND_SUCCESS)
+                return false;
+        mmio = device_get_mmio(dev, 0);
+        if (!mmio) {
+                (void)device_unprepare(dev);
+                return false;
+        }
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.base = (volatile u32 *)mmio->vaddr;
+        tmp.phys = mmio->paddr;
+        tmp.len = mmio->len;
+        magic = mmio_readl(&tmp, VIRTIO_MMIO_MAGIC);
+        version = mmio_readl(&tmp, VIRTIO_MMIO_VERSION);
+        devid = mmio_readl(&tmp, VIRTIO_MMIO_DEVICE_ID);
+        /* Empty: id 0. v1 legacy PFN + v2 split rings. */
+        if (magic != VIRTIO_MMIO_MAGIC_VALUE || devid == 0
+            || devid != virtio_device_id || version < 1 || version > 2) {
+                (void)device_unprepare(dev);
+                return false;
+        }
+        if (phys_out)
+                *phys_out = mmio->paddr;
+        if (version_out)
+                *version_out = version;
+        if (base_out)
+                *base_out = tmp.base;
+        if (len_out)
+                *len_out = mmio->len;
+        return true;
+}
+
+error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
+                              struct virtio_device **vdev_out)
 {
         static const struct device_match matches[] = {
                 { .type = DEVICE_MATCH_DT_COMPAT, .str = "virtio,mmio" },
                 { .type = DEVICE_MATCH_END },
         };
+        struct mmio_cand cand[VIRTIO_MMIO_CAND_MAX];
         struct device_node *dev = NULL;
         struct dev_mmio *mmio;
-        u32 magic, version, devid;
+        paddr phys;
+        u32 n = 0;
+        u32 i;
 
-        if (!vdev_out || virtio_device_id == 0)
+        if (!vdev_out || virtio_device_id == 0
+            || nth >= VIRTIO_TRANSPORT_SLOT_MAX)
                 return -E_IN_PARAM;
 
-        for (dev = device_find_matching(NULL, matches, NULL); dev;
-             dev = device_find_matching(dev, matches, NULL)) {
-                if (device_prepare(dev, 0) != REND_SUCCESS)
-                        continue;
-                mmio = device_get_mmio(dev, 0);
-                if (!mmio) {
-                        (void)device_unprepare(dev);
-                        continue;
-                }
-
-                memset(&g_mmio_priv, 0, sizeof(g_mmio_priv));
-                g_mmio_priv.base = (volatile u32 *)mmio->vaddr;
-                g_mmio_priv.phys = mmio->paddr;
-                g_mmio_priv.len = mmio->len;
-                magic = mmio_readl(&g_mmio_priv, VIRTIO_MMIO_MAGIC);
-                version = mmio_readl(&g_mmio_priv, VIRTIO_MMIO_VERSION);
-                devid = mmio_readl(&g_mmio_priv, VIRTIO_MMIO_DEVICE_ID);
-                /* Empty: id 0. v1 legacy PFN + v2 split rings. */
-                if (magic != VIRTIO_MMIO_MAGIC_VALUE || devid == 0
-                    || devid != virtio_device_id || version < 1
-                    || version > 2) {
-                        (void)device_unprepare(dev);
-                        continue;
-                }
-                g_mmio_priv.version = version;
-
-                memset(&g_mmio_vdev, 0, sizeof(g_mmio_vdev));
-                g_mmio_vdev.priv = &g_mmio_priv;
-                g_mmio_vdev.dev = dev;
-                g_mmio_vdev.ops = &virtio_mmio_ops;
-                g_mmio_vdev.device_id = virtio_device_id;
-                g_mmio_vdev.vqs = g_mmio_vqs;
-                g_mmio_vdev.num_vqs = 1;
-                g_mmio_vdev.irq_local = IRQ_LOCAL_ID_INVALID;
-                g_mmio_vdev.irq_cpu = CPU_ID_INVALID;
-                *vdev_out = &g_mmio_vdev;
+        if (g_mmio_slot_used[nth]) {
+                *vdev_out = &g_mmio_vdev[nth];
                 return REND_SUCCESS;
         }
-        return -E_RENDEZVOS;
+
+        memset(cand, 0, sizeof(cand));
+        for (dev = device_find_matching(NULL, matches, NULL); dev;
+             dev = device_find_matching(dev, matches, NULL)) {
+                u32 slot;
+                bool owned = false;
+
+                if (n >= VIRTIO_MMIO_CAND_MAX)
+                        break;
+                for (slot = 0; slot < VIRTIO_TRANSPORT_SLOT_MAX; slot++) {
+                        if (g_mmio_slot_used[slot]
+                            && g_mmio_vdev[slot].dev == dev) {
+                                owned = true;
+                                break;
+                        }
+                }
+                if (owned) {
+                        cand[n].dev = dev;
+                        cand[n].phys = g_mmio_priv[slot].phys;
+                        cand[n].version = g_mmio_priv[slot].version;
+                        cand[n].prep = false;
+                        n++;
+                        continue;
+                }
+                if (!mmio_node_is_id(dev, virtio_device_id, &phys,
+                                     &cand[n].version, NULL, NULL))
+                        continue;
+                cand[n].dev = dev;
+                cand[n].phys = phys;
+                cand[n].prep = true;
+                n++;
+        }
+        mmio_cand_sort_desc(cand, n);
+        if (nth >= n) {
+                mmio_cand_unprep(cand, n, NULL);
+                return -E_RENDEZVOS;
+        }
+
+        for (i = 0; i < VIRTIO_TRANSPORT_SLOT_MAX; i++) {
+                if (g_mmio_slot_used[i] && g_mmio_vdev[i].dev == cand[nth].dev) {
+                        mmio_cand_unprep(cand, n, NULL);
+                        *vdev_out = &g_mmio_vdev[i];
+                        return REND_SUCCESS;
+                }
+        }
+
+        mmio_cand_unprep(cand, n, cand[nth].dev);
+        if (!cand[nth].prep) {
+                return -E_RENDEZVOS;
+        }
+        mmio = device_get_mmio(cand[nth].dev, 0);
+        if (!mmio) {
+                (void)device_unprepare(cand[nth].dev);
+                return -E_RENDEZVOS;
+        }
+
+        memset(&g_mmio_priv[nth], 0, sizeof(g_mmio_priv[nth]));
+        g_mmio_priv[nth].base = (volatile u32 *)mmio->vaddr;
+        g_mmio_priv[nth].phys = mmio->paddr;
+        g_mmio_priv[nth].len = mmio->len;
+        g_mmio_priv[nth].version = cand[nth].version;
+
+        memset(&g_mmio_vdev[nth], 0, sizeof(g_mmio_vdev[nth]));
+        g_mmio_vdev[nth].priv = &g_mmio_priv[nth];
+        g_mmio_vdev[nth].dev = cand[nth].dev;
+        g_mmio_vdev[nth].ops = &virtio_mmio_ops;
+        g_mmio_vdev[nth].device_id = virtio_device_id;
+        g_mmio_vdev[nth].vqs = g_mmio_vqs[nth];
+        g_mmio_vdev[nth].num_vqs = 1;
+        g_mmio_vdev[nth].irq_local = IRQ_LOCAL_ID_INVALID;
+        g_mmio_vdev[nth].irq_cpu = CPU_ID_INVALID;
+        g_mmio_slot_used[nth] = true;
+        *vdev_out = &g_mmio_vdev[nth];
+        return REND_SUCCESS;
+}
+
+error_t virtio_mmio_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+{
+        return virtio_mmio_probe_nth(virtio_device_id, 0, vdev_out);
 }
 
 #else /* !_AARCH64_ */
 
-error_t virtio_mmio_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
+                              struct virtio_device **vdev_out)
 {
         (void)virtio_device_id;
+        (void)nth;
         (void)vdev_out;
         return -E_RENDEZVOS;
+}
+
+error_t virtio_mmio_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+{
+        return virtio_mmio_probe_nth(virtio_device_id, 0, vdev_out);
 }
 
 #endif

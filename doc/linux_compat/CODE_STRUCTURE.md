@@ -52,7 +52,7 @@ linux_layer/
 ├── init/
 │   ├── linux_boot.c           # PID1: exec /init → run_all.sh
 │   └── linux_init_main.c
-├── virtio/                    # §0.2：核心 / 传输 / blk；见 DISK_FAT32_PLAN
+├── virtio/                    # 核心 / 传输 / blk；协议见 BLKDEV_FSM
 │   ├── virtio_vq.c            # virtqueue（页对齐 ring）
 │   ├── virtio_device.c        # 特性协商 helper
 │   ├── virtio_pci.c           # x86 modern PCI 传输

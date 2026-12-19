@@ -60,6 +60,18 @@
 
 本批把「基线已完成却仍占 live」的完成报告/过时提案迁入本目录，并建立本双索引。
 
+### 2026-12-19 — 盘 I/O 主线关闭
+
+| 文件 | 当时关掉什么 |
+|------|----------------|
+| `DISK_FAT32_PLAN.md` | D0–D3 + FAT 步进 FSM + 可写；live 分层 → `protocols/FAT32_FSM` / `BLKDEV_FSM` |
+
+### 2026-12-19 — mount 模型关闭
+
+| 文件 | 当时关掉什么 |
+|------|----------------|
+| `MOUNT_PLAN.md` | M0–M3：mount 表路由、source、按设备 blk/FAT、双盘；pivot `/` 仍后置 |
+
 ---
 
 ## 2. 主题（辅索引）
@@ -70,6 +82,7 @@
 | **信号** | `PHASE2*`, `SIGNAL_*`, `IPC_BASED_SIGNAL_DESIGN`, `USER_PAYLOAD_SIGNAL_ANALYSIS` |
 | **时间** | `TIME_SUBSYSTEM_PLAN` |
 | **VFS / 启动** | `DIRECTORY_PHASE`, `VFS_DYNAMIC_STORAGE`, `BUSYBOX_BOOT_DEFERRALS` |
+| **盘 / FAT / mount** | `DISK_FAT32_PLAN`, `MOUNT_PLAN` |
 | **MM / fork ctx** | `BUGFIX_*`, `COPY_VSPACE_DESIGN`, `CORE_MODIFICATION_BRK_FIX` |
 | **改 core 提案** | `CORE_MODIFICATION_STRATEGY`, `CORE_MODIFICATION_BRK_FIX` |
 | **风格** | `CODE_STYLE_ISSUES` |

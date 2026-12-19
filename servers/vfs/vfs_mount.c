@@ -1,5 +1,6 @@
 #include "vfs_mount.h"
 
+#include "fat32_rofs.h"
 #include "vfs_backend.h"
 #include "vfs_handle.h"
 #include "vfs_namespace.h"
@@ -11,10 +12,12 @@
 #include <linux_compat/fs/linux_mount.h>
 
 typedef struct vfs_mount_rec {
+        char source[VFS_PATH_MAX];
         char target[VFS_PATH_MAX];
         char fstype[16];
         char backend_port[VFS_MOUNT_PORT_NAME_MAX];
         u64 flags;
+        bool overlay;
         bool active;
 } vfs_mount_rec_t;
 
@@ -145,7 +148,7 @@ bool vfs_mount_view_for_path(const char *path, vfs_mount_view_t *out)
                 vfs_mount_rec_t *m = vfs_mount_at(i);
                 u64 mlen;
 
-                if (!m || !m->active || !m->backend_port[0]) {
+                if (!m || !m->active || m->overlay || !m->backend_port[0]) {
                         continue;
                 }
                 if (!vfs_mount_path_under_or_equal(norm, m->target)) {
@@ -172,9 +175,56 @@ bool vfs_mount_view_for_path(const char *path, vfs_mount_view_t *out)
         return true;
 }
 
-i64 vfs_mount_register_prepare(const char *target, const char *fstype,
-                               u64 flags, const char **port_out,
-                               char *norm_out, u64 norm_cap, bool *need_mkdir)
+const char *vfs_mount_overlay_port(void)
+{
+        u32 i;
+        u32 n;
+
+        n = vfs_slice_table_count(&vfs_mount_tab);
+        for (i = 0; i < n; i++) {
+                vfs_mount_rec_t *m = vfs_mount_at(i);
+
+                if (m && m->active && m->overlay && m->backend_port[0]) {
+                        return m->backend_port;
+                }
+        }
+        return NULL;
+}
+
+bool vfs_mount_backend_path(const char *abs, const char *port, char *out,
+                            u64 out_cap)
+{
+        vfs_mount_view_t view;
+        const char *overlay;
+        char norm[VFS_PATH_MAX];
+
+        if (!abs || !port || !out || out_cap == 0) {
+                return false;
+        }
+
+        vfs_path_normalize(abs, norm, sizeof(norm));
+        overlay = vfs_mount_overlay_port();
+        if (overlay && strcmp_s(port, overlay, VFS_MOUNT_PORT_NAME_MAX) == 0) {
+                if (strlen(norm) + 1 > out_cap) {
+                        return false;
+                }
+                strncpy(out, norm, out_cap - 1);
+                out[out_cap - 1] = '\0';
+                return true;
+        }
+
+        if (!vfs_mount_view_for_path(norm, &view) || !view.backend_port
+            || strcmp_s(port, view.backend_port, VFS_MOUNT_PORT_NAME_MAX)
+                       != 0) {
+                return false;
+        }
+        return vfs_mount_relpath(norm, view.target, out, out_cap);
+}
+
+i64 vfs_mount_register_prepare(const char *source, const char *target,
+                               const char *fstype, u64 flags,
+                               const char **port_out, char *norm_out,
+                               u64 norm_cap, bool *need_mkdir)
 {
         u32 i;
         u32 n;
@@ -192,7 +242,7 @@ i64 vfs_mount_register_prepare(const char *target, const char *fstype,
         *port_out = NULL;
         *need_mkdir = false;
 
-        backend_port = vfs_backend_port_for_fstype(fstype);
+        backend_port = vfs_backend_port_for_mount(source, fstype);
         if (!backend_port) {
                 return -LINUX_ENODEV;
         }
@@ -211,7 +261,16 @@ i64 vfs_mount_register_prepare(const char *target, const char *fstype,
         for (i = 0; i < n; i++) {
                 vfs_mount_rec_t *m = vfs_mount_at(i);
 
-                if (m && m->active && vfs_path_equal(m->target, norm)) {
+                if (!m || !m->active) {
+                        continue;
+                }
+                if ((flags & VFS_MOUNT_OVERLAY) != 0) {
+                        if (m->overlay) {
+                                return 0;
+                        }
+                        continue;
+                }
+                if (!m->overlay && vfs_path_equal(m->target, norm)) {
                         return 0;
                 }
         }
@@ -238,16 +297,22 @@ i64 vfs_mount_register_prepare(const char *target, const char *fstype,
         }
 
         memset(slot, 0, sizeof(*slot));
+        if (source) {
+                strncpy(slot->source, source, sizeof(slot->source) - 1);
+        }
         strncpy(slot->target, norm, sizeof(slot->target) - 1);
         strncpy(slot->fstype, fstype, sizeof(slot->fstype) - 1);
         strncpy(slot->backend_port,
                 backend_port,
                 sizeof(slot->backend_port) - 1);
         slot->flags = flags;
+        slot->overlay = (flags & VFS_MOUNT_OVERLAY) != 0;
         slot->active = true;
 
-        if (strcmp_s(fstype, VFS_BACKEND_FSTYPE_RAMFS, VFS_BACKEND_FSTYPE_MAX)
-            == 0) {
+        if (!slot->overlay
+            && strcmp_s(fstype, VFS_BACKEND_FSTYPE_RAMFS,
+                        VFS_BACKEND_FSTYPE_MAX)
+                       == 0) {
                 *port_out = backend_port;
                 *need_mkdir = true;
         }
@@ -271,18 +336,59 @@ i64 vfs_mount_unregister(const char *target, u64 flags)
                 vfs_mount_rec_t *m = vfs_mount_at(i);
 
                 if (m && m->active && vfs_path_equal(m->target, norm)) {
-                        if ((flags & LINUX_MNT_DETACH) == 0
-                            && vfs_handle_busy_under_path(norm)) {
+                        char backend[VFS_MOUNT_PORT_NAME_MAX];
+                        char fstype[16];
+                        bool busy;
+
+                        busy = vfs_handle_busy_under_path(norm);
+                        if ((flags & LINUX_MNT_DETACH) == 0 && busy) {
                                 return -LINUX_EBUSY;
                         }
 
+                        strncpy(backend, m->backend_port, sizeof(backend) - 1);
+                        backend[sizeof(backend) - 1] = '\0';
+                        strncpy(fstype, m->fstype, sizeof(fstype) - 1);
+                        fstype[sizeof(fstype) - 1] = '\0';
+
                         (void)vfs_namespace_set_mount_cover(norm, false);
                         memset(m, 0, sizeof(*m));
+                        if (strcmp_s(fstype,
+                                     VFS_BACKEND_FSTYPE_VFAT,
+                                     VFS_BACKEND_FSTYPE_MAX)
+                                    == 0
+                            && vfs_mount_count_backend(backend) == 0
+                            && !busy) {
+                                vfs_fat32_stop_listen(backend);
+                        }
                         return 0;
                 }
         }
 
         return -LINUX_EINVAL;
+}
+
+u32 vfs_mount_count_backend(const char *backend_port)
+{
+        u32 i;
+        u32 n;
+        u32 cnt = 0;
+
+        if (!backend_port || !backend_port[0]) {
+                return 0;
+        }
+        n = vfs_slice_table_count(&vfs_mount_tab);
+        for (i = 0; i < n; i++) {
+                vfs_mount_rec_t *m = vfs_mount_at(i);
+
+                if (m && m->active
+                    && strcmp_s(m->backend_port,
+                                backend_port,
+                                VFS_MOUNT_PORT_NAME_MAX)
+                               == 0) {
+                        cnt++;
+                }
+        }
+        return cnt;
 }
 
 bool vfs_mount_is_mountpoint(const char *path)
@@ -298,7 +404,8 @@ bool vfs_mount_is_mountpoint(const char *path)
         for (i = 0; i < n; i++) {
                 vfs_mount_rec_t *m = vfs_mount_at(i);
 
-                if (m && m->active && vfs_path_equal(m->target, path)) {
+                if (m && m->active && !m->overlay
+                    && vfs_path_equal(m->target, path)) {
                         return true;
                 }
         }

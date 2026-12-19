@@ -55,7 +55,7 @@ Syscall 号、errno、openat 标志、initramfs newc、stat 字段、read/write 
 | per-process cwd | fd 表 page_slice hdr |
 | chdir / getcwd / openat(dirfd) / getdents64 | compat + namespace |
 | dup / dup2 / pipe2 | compat 本地 + RETAIN |
-| mount / umount2 | 登记 + lookup 覆盖 |
+| mount / umount2 | 路径只走 mount 表；`source` 选实例；一块盘一套 blk/FAT。方案归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md) |
 | renameat / linkat | namespace + ramfs |
 | 权限 | `vfs_perm.c` owner 位；root 绕过 |
 | page cache | cpio 读按需 kmalloc（**待** 迁 page_slice，见 EVOLUTION §PageCache） |
@@ -66,7 +66,7 @@ Syscall 号、errno、openat 标志、initramfs newc、stat 字段、read/write 
 |-------|------|------|
 | icache / dentry 哈希 | 树 + sibling 链表 | 大规模目录再优化 |
 | page cache address_space | kmalloc 小 cache + **独立** kern load | **PC-2~5 统一** |
-| bind mount / 多 fs 类型 | mount 登记 only | P3-4/5 |
+| bind mount / 多 fs 类型 | 按设备实例已拆；bind mount 仍缺 | P3-4 |
 | symlink | 未实现 | P4-4 |
 | 完整 uid/gid | bootstrap owner 位 | P4-3 |
 

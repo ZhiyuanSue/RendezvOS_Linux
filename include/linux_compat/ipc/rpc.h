@@ -41,8 +41,10 @@
  *   ipc_rpc_coop_server_loop  — request–reply, single listen thread (leaf)
  *   ipc_rpc_cd_*              — request–reply, control listen + data inbox
  *
- * Nested (current): request = port try_send; reply = nest token + transfer
- * to the nest-caller thread (data plane drains inbox). Align with FSM above.
+ * Nested (FSM): request = `ipc_system_deliver_to` callee **data thread**
+ * (`ipc_rpc_nest_tx_start_thr`) after BIND/register; named listen try_send
+ * remains for sync leaves without a data thread. Reply = nest token + transfer
+ * to the nest-caller thread (data plane drains inbox).
  */
 
 #define IPC_RPC_RESP_OPCODE_DEFAULT 0u
@@ -67,6 +69,15 @@ size_t ipc_rpc_format_port_name(char* buf, size_t bufsize, const char* prefix,
 Named_Message_Port_t* ipc_rpc_port_lookup_or_create(const char* port_name);
 
 /*
+ * Deliver @msg to @receiver with caller-held ownership.
+ * Extra ref covers core deliver_to post-stage drop. SUCCESS consumes the
+ * caller's ref. Failure leaves the caller holding the original ref.
+ * Receiver-exit AGAIN is mapped to -E_RENDEZVOS (not retryable).
+ */
+error_t ipc_rpc_deliver_owned(Thread_Base* receiver, Message_t* msg,
+                              bool use_system_proxy);
+
+/*
  * Remove a globally registered RPC client port by name prefix + pid
  * (idempotent).
  */
@@ -84,30 +95,34 @@ void ipc_rpc_unregister_port_name(const char* port_name);
  * the reply (or reply-port close); IPC_RECV_INTERRUPT is drained, never used
  * to abandon recv (that wedges single-threaded send_msg(reply) servers).
  */
-i64 ipc_rpc_call_va(Named_Message_Port_t* server_port, Named_Message_Port_t* reply_port,
-                    u32 req_opcode, const char* req_fmt, u32 resp_opcode,
-                    const char* resp_fmt, va_list ap);
+i64 ipc_rpc_call_va(Named_Message_Port_t* server_port,
+                    Named_Message_Port_t* reply_port, u32 req_opcode,
+                    const char* req_fmt, u32 resp_opcode, const char* resp_fmt,
+                    va_list ap);
 
 /*
  * Same post-commit wait as ipc_rpc_call_va, but never returns -EINTR even
  * before send (kernel-internal completion RPCs, e.g. VFS).
  */
 i64 ipc_rpc_call_va_uninterruptible(Named_Message_Port_t* server_port,
-                                    Named_Message_Port_t* reply_port, u32 req_opcode,
-                                    const char* req_fmt, u32 resp_opcode,
-                                    const char* resp_fmt, va_list ap);
+                                    Named_Message_Port_t* reply_port,
+                                    u32 req_opcode, const char* req_fmt,
+                                    u32 resp_opcode, const char* resp_fmt,
+                                    va_list ap);
 
 /* Convenience: response opcode 0, format "q". */
-i64 ipc_rpc_call(Named_Message_Port_t* server_port, Named_Message_Port_t* reply_port,
-                 u32 req_opcode, const char* req_fmt, ...);
+i64 ipc_rpc_call(Named_Message_Port_t* server_port,
+                 Named_Message_Port_t* reply_port, u32 req_opcode,
+                 const char* req_fmt, ...);
 
 i64 ipc_rpc_call_named_va(const char* server_port_name,
                           Named_Message_Port_t* reply_port, u32 req_opcode,
                           const char* req_fmt, u32 resp_opcode,
                           const char* resp_fmt, va_list ap);
 
-i64 ipc_rpc_call_named(const char* server_port_name, Named_Message_Port_t* reply_port,
-                       u32 req_opcode, const char* req_fmt, ...);
+i64 ipc_rpc_call_named(const char* server_port_name,
+                       Named_Message_Port_t* reply_port, u32 req_opcode,
+                       const char* req_fmt, ...);
 
 i64 ipc_rpc_call_named_uninterruptible(const char* server_port_name,
                                        Named_Message_Port_t* reply_port,
@@ -141,8 +156,9 @@ void ipc_server_coop_loop(const char* listen_port_name,
 /* ========================================================================
  * Request–reply engine (shared by leaf listen and cd data plane)
  *
- * send_msg_queue is one FIFO: send_owner serializes in-flight try_send.
- * Nested request = port try_send; nested reply = @n cookie + transfer to the
+ * send_msg_queue / send_pending is one slot: send_owner serializes in-flight
+ * nest send. Nested FSM request = deliver_to callee data thread; named listen
+ * try_send remains for sync leaves. Nested reply = @n cookie + transfer to the
  * nest-caller thread (must be draining inbox, not blocking recv_msg).
  * ======================================================================== */
 
@@ -225,19 +241,25 @@ Thread_Base* ipc_rpc_nest_peer_lookup(u64 cookie);
 /*
  * FSM nested call (no coop job). Caller thread is the nest peer; completion
  * arrives as IPC_RPC_NEST_RESP_OPCODE on the caller's inbox.
- * - start: allocate cookie, register peer, enqueue + try_send
- * - retry_send: finish a queued try_send after AGAIN
+ * - start: allocate cookie, register peer, enqueue + named try_send
+ * - start_thr: cookie + peer, then ipc_rpc_deliver_owned(callee data thread)
+ * - retry_send: finish a queued send / deliver after AGAIN
  * - clear: drop peer registration / abandon
  */
 typedef struct ipc_rpc_nest_tx {
         u64 cookie;
         char token[PORT_NAME_LEN_MAX];
         char server[PORT_NAME_LEN_MAX];
-        bool queued; /* payload waiting on named_port_try_send */
+        Thread_Base* callee_thr; /* FSM callee data thread; else named */
+        Message_t* pending_msg; /* thread path: not on the send queue */
+        bool queued; /* payload waiting on try_send / deliver_to */
 } ipc_rpc_nest_tx_t;
 
 error_t ipc_rpc_nest_tx_start(ipc_rpc_nest_tx_t* tx, const char* server_port,
                               u32 opcode, const char* fmt, ...);
+error_t ipc_rpc_nest_tx_start_thr(ipc_rpc_nest_tx_t* tx,
+                                  Thread_Base* callee_thr, u32 service_id,
+                                  u32 opcode, const char* fmt, ...);
 error_t ipc_rpc_nest_tx_retry_send(ipc_rpc_nest_tx_t* tx);
 void ipc_rpc_nest_tx_clear(ipc_rpc_nest_tx_t* tx);
 bool ipc_rpc_nest_resp_decode(const kmsg_t* km, u64* cookie_out,
@@ -264,12 +286,14 @@ void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
                               void* poll_extra_ctx);
 
 /*
- * Control + data: control blocking-recvs listen and ipc_system_deliver_to(data);
- * data runs the same engine on its inbox only (schedule when empty).
- * Caller typically: control thread gen_thread(data) then cd_control_loop.
+ * Control + data: control blocking-recvs listen and
+ * ipc_system_deliver_to(data); data runs the same engine on its inbox only
+ * (schedule when empty). Caller typically: control thread gen_thread(data) then
+ * cd_control_loop.
  */
 void ipc_rpc_cd_data_loop(u32 service_id, u32 resp_opcode, const char* resp_fmt,
-                          ipc_rpc_coop_handler_t handler, ipc_rpc_coop_queue_t* q,
+                          ipc_rpc_coop_handler_t handler,
+                          ipc_rpc_coop_queue_t* q,
                           ipc_server_poll_fn_t poll_extra, void* poll_extra_ctx,
                           Thread_Base** data_thread_slot);
 void ipc_rpc_cd_control_loop(const char* listen_port_name,

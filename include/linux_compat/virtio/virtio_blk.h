@@ -20,11 +20,16 @@ struct virtio_blk_req_hdr {
         u64 sector;
 } __attribute__((packed));
 
-/** Probe pci then mmio; bind first block device. Idempotent. */
+#define VIRTIO_BLK_DEV_MAX 2u
+
+/** Probe pci then mmio; bind every block device up to VIRTIO_BLK_DEV_MAX. */
 error_t virtio_blk_probe(void);
 
+u32 virtio_blk_count(void);
 bool virtio_blk_present(void);
+bool virtio_blk_present_dev(u32 dev);
 u64 virtio_blk_capacity_sectors(void);
+u64 virtio_blk_capacity_sectors_dev(u32 dev);
 
 /**
  * Sector I/O (512-byte units). @p buf must be DMA-reachable (kmalloc), not
@@ -33,6 +38,10 @@ u64 virtio_blk_capacity_sectors(void);
  */
 error_t virtio_blk_read_sectors(u64 sector, void *buf, u32 nsectors);
 error_t virtio_blk_write_sectors(u64 sector, const void *buf, u32 nsectors);
+error_t virtio_blk_read_sectors_dev(u32 dev, u64 sector, void *buf,
+                                    u32 nsectors);
+error_t virtio_blk_write_sectors_dev(u32 dev, u64 sector, const void *buf,
+                                     u32 nsectors);
 
 /**
  * Async: allocate DMA header, virtqueue_add + kick. @p cookie_out is opaque
@@ -40,9 +49,12 @@ error_t virtio_blk_write_sectors(u64 sector, const void *buf, u32 nsectors);
  */
 error_t virtio_blk_submit(u32 type, u64 sector, void *buf, u32 nsectors,
                           void **cookie_out);
+error_t virtio_blk_submit_dev(u32 dev, u32 type, u64 sector, void *buf,
+                              u32 nsectors, void **cookie_out);
 
 /** Non-blocking harvest. -E_REND_AGAIN if used ring empty. */
 error_t virtio_blk_try_complete(void **cookie_out, u32 *len_out);
+error_t virtio_blk_try_complete_dev(u32 dev, void **cookie_out, u32 *len_out);
 
 /**
  * Check device status byte and free the submit cookie. Returns REND_SUCCESS
@@ -55,8 +67,11 @@ error_t virtio_blk_finish(void *cookie);
  * legacy waiter-port wake. Blkdev posts BLK_MSG_IRQ_DONE from @p fn.
  */
 void virtio_blk_set_completion_notify(void (*fn)(void *arg), void *arg);
+void virtio_blk_set_completion_notify_dev(u32 dev, void (*fn)(void *arg),
+                                          void *arg);
 
 /** Clear NO_INTERRUPT and arm irq_mode after notify is registered. */
 void virtio_blk_enable_irq_completion(void);
+void virtio_blk_enable_irq_completion_dev(u32 dev);
 
 #endif

@@ -8,7 +8,7 @@
 
 bool vfs_rpc_client_pid(const char *reply_port_name, pid_t *pid_out);
 
-/* vfs_cli_k_* — kernel-side client (no numeric pid). */
+/* vfs_cli_k_* / vfs_cli_ut_* — kernel-side client (no numeric pid). */
 bool vfs_rpc_is_kern_client(const char *reply_port_name);
 
 /* User task with a user vspace, or NULL. */

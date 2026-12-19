@@ -4,11 +4,11 @@
 #include <linux_compat/fs/linux_fd_table.h>
 #include <linux_compat/fs/fs_ipc.h>
 #include <linux_compat/fs/vfs_protocol.h>
+#include "fat32_rofs.h"
+#include "vfs_backend.h"
 #include <linux_compat/linux_mm_radix.h>
 #include <linux_compat/proc_compat.h>
 #include <rendezvos/error.h>
-#include <rendezvos/smp/percpu.h>
-#include <rendezvos/task/thread.h>
 #include <syscall.h>
 
 i64 sys_mount(u64 user_source, u64 user_target, u64 user_fstype, u64 flags,
@@ -55,10 +55,21 @@ i64 sys_mount(u64 user_source, u64 user_target, u64 user_fstype, u64 flags,
         }
         fstype[sizeof(fstype) - 1] = '\0';
 
-        (void)source;
+        if (strcmp(fstype, "vfat") == 0) {
+                int idx = vfs_disk_index_from_source(source);
 
-        return vfs_ipc_request_response(
-                KMSG_OP_VFS_MOUNT, VFS_KMSG_FMT_MOUNT, target, fstype, flags);
+                if (idx < 0) {
+                        return -LINUX_ENODEV;
+                }
+                vfs_fat32_wait_ready_dev((u32)idx);
+        }
+
+        return vfs_ipc_request_response(KMSG_OP_VFS_MOUNT,
+                                        VFS_KMSG_FMT_MOUNT,
+                                        source,
+                                        target,
+                                        fstype,
+                                        flags);
 }
 
 i64 sys_umount2(u64 user_target, i32 flags)

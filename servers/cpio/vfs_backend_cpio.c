@@ -182,7 +182,7 @@ static void vfs_cpio_thread_entry(void)
                                            VFS_BACKEND_CAP_READ_SOURCE
                                                    | VFS_BACKEND_CAP_WRITE_CACHE
                                                    | VFS_BACKEND_CAP_FLUSH_DROP,
-                                           VFS_BACKEND_REG_ROOT,
+                                           0,
                                            vfs_cpio_service_id,
                                            &vfs_cpio_coop_q,
                                            vfs_backend_cpio_service);

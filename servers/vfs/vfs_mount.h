@@ -7,6 +7,11 @@
 #define VFS_MOUNT_SOFT_MAX      64u
 #define VFS_MOUNT_PORT_NAME_MAX 32u
 
+u32 vfs_mount_count_backend(const char *backend_port);
+
+/* Boot-only: record ramfs as the root overlay, not a covering mount. */
+#define VFS_MOUNT_OVERLAY (1ull << 16)
+
 /* Mount table is growable (vfs_slice_table); soft max VFS_MOUNT_SOFT_MAX. */
 
 typedef struct vfs_mount_view {
@@ -24,9 +29,10 @@ void vfs_mount_reset(void);
  *   1 — registered; if *@need_mkdir, park nested MKDIR then cover, else cover
  *  <0 — errno
  */
-i64 vfs_mount_register_prepare(const char *target, const char *fstype,
-                               u64 flags, const char **port_out,
-                               char *norm_out, u64 norm_cap, bool *need_mkdir);
+i64 vfs_mount_register_prepare(const char *source, const char *target,
+                               const char *fstype, u64 flags,
+                               const char **port_out, char *norm_out,
+                               u64 norm_cap, bool *need_mkdir);
 
 i64 vfs_mount_unregister(const char *target, u64 flags);
 
@@ -39,6 +45,16 @@ bool vfs_mount_is_mountpoint(const char *path);
 bool vfs_mount_view_for_path(const char *path, vfs_mount_view_t *out);
 
 const char *vfs_mount_backend_port_for_path(const char *path);
+
+const char *vfs_mount_overlay_port(void);
+
+/*
+ * Convert an absolute path into the path the chosen backend should see.
+ * Covering mounts use mount-relative paths. Overlay uses the absolute path
+ * because the overlay is rooted at `/`.
+ */
+bool vfs_mount_backend_path(const char *abs, const char *port, char *out,
+                            u64 out_cap);
 
 /**
  * Absolute @abs under mount @target → backend-relative path in @out.

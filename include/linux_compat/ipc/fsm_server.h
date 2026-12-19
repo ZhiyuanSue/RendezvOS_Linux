@@ -8,6 +8,9 @@
  *
  * Built on core: dequeue_recv_msg, schedule, ipc_system_deliver_to,
  * kmsg_create / create_message_with_msg. No business opcodes here.
+ *
+ * Data thread has no port. Named listen is rendezvous only (discovery,
+ * BIND, public clients). BIND/register exchanges data Thread_Base *.
  */
 
 #include <common/stdarg.h>
@@ -15,21 +18,17 @@
 #include <common/types.h>
 #include <rendezvos/error.h>
 #include <rendezvos/ipc/kmsg.h>
+#include <rendezvos/ipc/kmsg_system.h>
 #include <rendezvos/ipc/message.h>
 #include <rendezvos/task/thread.h>
 
-#define IPC_FSM_CALLEE_SLOTS 16u
-
-typedef struct ipc_fsm_callee {
-        char name[64];
-        Thread_Base *thr;
-        bool used;
-} ipc_fsm_callee_t;
+/* Control-plane BIND: caller asks for the callee data-thread capability. */
+#define IPC_FSM_OP_BIND ((u32)(KMSG_OP_SYSTEM_END + 0x3cu))
 
 typedef struct ipc_fsm_server {
         Thread_Base *data_thr;
         u32 service_id; /* kmsg.hdr.module for posts to this server */
-        ipc_fsm_callee_t callees[IPC_FSM_CALLEE_SLOTS];
+        volatile bool stop; /* cooperative exit for umount/teardown */
 } ipc_fsm_server_t;
 
 /*
@@ -50,23 +49,27 @@ void ipc_fsm_server_init(ipc_fsm_server_t *srv, u32 service_id);
  */
 typedef bool (*ipc_fsm_idle_fn)(ipc_fsm_server_t *srv, void *ctx);
 
-/* Data plane: never returns. Empty inbox → idle (optional) → schedule. */
+/* Data plane: empty inbox → idle (optional) → schedule. Returns when stop. */
 void ipc_fsm_data_loop(ipc_fsm_server_t *srv, ipc_fsm_dispatch_fn dispatch,
                        void *ctx, ipc_fsm_idle_fn idle);
 
 /*
- * Control plane: blocking recv on @listen_name; each accepted message
- * forwarded with ipc_system_deliver_to(srv->data_thr). Sets *data_slot when
- * non-NULL (same pointer srv->data_thr). Caller must have started data
- * thread and filled srv->data_thr first.
+ * Control plane: blocking recv on named @listen_name.
+ * BIND replies with "pu" (srv->data_thr, service_id); other messages are
+ * forwarded with ipc_rpc_deliver_owned(srv->data_thr) so named public clients
+ * still work. Caller must have started data thread and filled srv->data_thr
+ * first.
  */
 void ipc_fsm_control_forward_loop(const char *listen_name,
                                   ipc_fsm_server_t *srv);
 
-/* Register / lookup callee thread (control or early init). */
-error_t ipc_fsm_callee_register(ipc_fsm_server_t *srv, const char *name,
-                                Thread_Base *thr);
-Thread_Base *ipc_fsm_callee_lookup(ipc_fsm_server_t *srv, const char *name);
+/*
+ * Blocking BIND to a callee named listen. Returns the callee data thread
+ * with an extra ref (drop with free_thread_ref). Optional @service_id_out
+ * receives the callee listen service_id for nest kmsg.hdr.module.
+ * Pre-loop / control only — data thread must not call this from the inbox loop.
+ */
+Thread_Base *ipc_fsm_bind_named(const char *listen_name, u32 *service_id_out);
 
 /*
  * Post a kmsg to the data thread inbox (ISR-safe with use_system_proxy).

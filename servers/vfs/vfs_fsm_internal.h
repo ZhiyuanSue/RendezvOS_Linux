@@ -37,6 +37,7 @@ typedef struct vfs_fsm_job {
         vfs_dirent_t dent;
         char path[VFS_PATH_MAX];
         char path2[VFS_PATH_MAX];
+        char source[VFS_PATH_MAX];
         char port[PORT_NAME_LEN_MAX];
         i32 flags;
         u32 mode;

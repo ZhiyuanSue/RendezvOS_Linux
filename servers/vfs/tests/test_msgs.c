@@ -6,6 +6,8 @@
 #include <linux_compat/fs/vfs_fsm.h>
 #include <linux_compat/fs/vfs_protocol.h>
 #include <linux_compat/ipc/port_naming.h>
+#include "fat32_rofs.h"
+#include "vfs_backend.h"
 #include "vfs_kstat.h"
 
 #include <common/stddef.h>
@@ -29,11 +31,13 @@ static void mark(int rc)
 /* Boot UT runs in kernel thread — user-copy paths often return EFAULT. */
 static bool vfs_handled(i64 r)
 {
+        /* Kernel SERVER_UT has no user vspace: user-copy ops return ESRCH. */
         return r >= 0 || r == -LINUX_EFAULT || r == -LINUX_ENOENT
                || r == -LINUX_ENOTDIR || r == -LINUX_EINVAL
                || r == -LINUX_ENOSYS || r == -LINUX_EROFS
                || r == -LINUX_EEXIST || r == -LINUX_EBUSY
-               || r == -LINUX_EBADF || r == -LINUX_EACCES;
+               || r == -LINUX_EBADF || r == -LINUX_EACCES
+               || r == -LINUX_ESRCH;
 }
 
 static void expect_handled(const char *name, i64 r)
@@ -258,12 +262,34 @@ static void test_mount_umount(void)
         i64 r;
 
         r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_MOUNT,
-                           VFS_KMSG_FMT_MOUNT, "/disk", "vfat", (u32)0);
-        expect_handled("MOUNT", r);
+                           VFS_KMSG_FMT_MOUNT, "", "/disk_nosrc", "vfat",
+                           (u32)0);
+        mark(servers_ut_expect_eq(S, "MOUNT_NOSRC", r, -LINUX_ENODEV));
+
+        r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_MOUNT,
+                           VFS_KMSG_FMT_MOUNT, "vd0", "/disk", "vfat", (u32)0);
+        mark(servers_ut_expect_eq(S, "MOUNT", r, 0));
 
         r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_UMOUNT,
                            VFS_KMSG_FMT_UMOUNT, "/disk_ut_missing", (u32)0);
         expect_handled("UMOUNT", r);
+
+        r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_OPEN,
+                           VFS_KMSG_FMT_OPEN, "/disk2/whoami", (i32)0, (u32)0);
+        mark(servers_ut_expect_ge(S, "OPEN_DISK2", r, 0));
+        if (r >= 0) {
+                (void)servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_CLOSE,
+                                     VFS_KMSG_FMT_CLOSE,
+                                     (i32)(r & VFS_OPEN_RET_HANDLE_MASK));
+        }
+
+        r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_UMOUNT,
+                           VFS_KMSG_FMT_UMOUNT, "/disk2", (u32)0);
+        mark(servers_ut_expect_eq(S, "UMOUNT_DISK2", r, 0));
+        vfs_fat32_wait_ready_dev(1);
+        r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_MOUNT,
+                           VFS_KMSG_FMT_MOUNT, "vd1", "/disk2", "vfat", (u32)0);
+        mark(servers_ut_expect_eq(S, "REMOUNT_DISK2", r, 0));
 }
 
 static void test_backend_register(void)
@@ -272,7 +298,7 @@ static void test_backend_register(void)
 
         r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_BACKEND_REGISTER,
                            VFS_KMSG_FMT_BACKEND_REGISTER, "vfs_cpio_backend_port",
-                           "cpio", (u32)1, (u32)0);
+                           "cpio", (u32)1, (u32)0, (void *)0);
         expect_handled("BACKEND_REGISTER", r);
 }
 

@@ -33,11 +33,10 @@
 #endif
 
 static error_t vfs_fsm_issue_rw_nested(vfs_fsm_job_t *j,
-                                        vfs_open_handle_t *file)
+                                       vfs_open_handle_t *file)
 {
         return vfs_fsm_issue_rw(j, &file->ino, file->offset);
 }
-
 
 vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
 {
@@ -121,10 +120,8 @@ vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
                  * Populate happens on exec/clone_inode (syscall context),
                  * never sync-fill here (would block VFS data in FAT→blk).
                  */
-                i64 n = vfs_page_cache_try_read_inode(&file->ino,
-                                                      file->offset,
-                                                      j->chunk,
-                                                      j->chunk_len);
+                i64 n = vfs_page_cache_try_read_inode(
+                        &file->ino, file->offset, j->chunk, j->chunk_len);
                 if (n >= 0) {
                         while (j->remaining > 0) {
                                 if (n < 0) {
@@ -141,17 +138,16 @@ vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
                                         vfs_fsm_finish(j, (i64)j->total);
                                         return VFS_FSM_DONE;
                                 }
-                                if (linux_mm_store_to_user(
-                                            task->vs,
-                                            j->user_buf + j->total,
-                                            j->chunk,
-                                            (size_t)n)
+                                if (linux_mm_store_to_user(task->vs,
+                                                           j->user_buf
+                                                                   + j->total,
+                                                           j->chunk,
+                                                           (size_t)n)
                                     != REND_SUCCESS) {
-                                        vfs_fsm_finish(
-                                                j,
-                                                j->total > 0 ?
-                                                        (i64)j->total :
-                                                        -LINUX_EFAULT);
+                                        vfs_fsm_finish(j,
+                                                       j->total > 0 ?
+                                                               (i64)j->total :
+                                                               -LINUX_EFAULT);
                                         return VFS_FSM_DONE;
                                 }
                                 file->offset += (u64)n;
@@ -181,13 +177,11 @@ vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
                 return VFS_FSM_PARKED;
         }
         vfs_fsm_running = NULL;
-        vfs_fsm_finish(j,
-                        j->total > 0 ? (i64)j->total : -LINUX_EIO);
+        vfs_fsm_finish(j, j->total > 0 ? (i64)j->total : -LINUX_EIO);
         return VFS_FSM_DONE;
 }
 
-void vfs_fsm_resume_rw(vfs_fsm_job_t *j,
-                               i64 nested_result)
+void vfs_fsm_resume_rw(vfs_fsm_job_t *j, i64 nested_result)
 {
         vfs_open_handle_t *file;
         linux_proc_resource_t *task;
@@ -200,9 +194,7 @@ void vfs_fsm_resume_rw(vfs_fsm_job_t *j,
         task = vfs_task_user_for_pid(j->pid);
         file = vfs_handle_get(j->handle);
         if (!task || !file) {
-                vfs_fsm_finish(j,
-                                j->total > 0 ? (i64)j->total :
-                                                 -LINUX_EBADF);
+                vfs_fsm_finish(j, j->total > 0 ? (i64)j->total : -LINUX_EBADF);
                 return;
         }
 
@@ -222,10 +214,13 @@ void vfs_fsm_resume_rw(vfs_fsm_job_t *j,
                                            (size_t)n)
                     != REND_SUCCESS) {
                         vfs_fsm_finish(j,
-                                        j->total > 0 ? (i64)j->total :
-                                                         -LINUX_EFAULT);
+                                       j->total > 0 ? (i64)j->total :
+                                                      -LINUX_EFAULT);
                         return;
                 }
+        } else if (j->kind == VFS_KIND_WRITE) {
+                /* Disk-backed files may have been cached on exec/read. */
+                vfs_page_cache_drop(file->ino.path);
         }
 
         file->offset += (u64)n;
@@ -284,7 +279,6 @@ static bool vfs_fsm_is_path_opcode(u32 opcode)
         }
 }
 
-
 static void vfs_fsm_reply_oneshot(const char *reply, i64 result)
 {
         (void)ipc_rpc_reply_to_caller(vfs_fsm_service_id,
@@ -318,7 +312,7 @@ static bool vfs_fsm_pid_from_reply(const char *hint, const char *rp, pid_t *pid)
                 return true;
         if (rp && vfs_rpc_client_pid(rp, pid))
                 return true;
-        /* Kernel clients (vfs_cli_k_*): no numeric pid; MOUNT/boot OK with 0. */
+        /* Kernel/UT clients (vfs_cli_k_* / vfs_cli_ut_*): pid 0. */
         if ((hint && vfs_rpc_is_kern_client(hint))
             || (rp && vfs_rpc_is_kern_client(rp))) {
                 if (pid)
@@ -332,76 +326,125 @@ static void vfs_fsm_on_path(u32 opcode, const kmsg_t *km, const char *hint)
 {
         error_t decode_err;
         u64 param1 = 0, param2 = 0;
-        char *str = NULL, *str2 = NULL, *rp = NULL;
+        char *str = NULL, *str2 = NULL, *str3 = NULL, *rp = NULL;
         pid_t pid = 0;
         vfs_fsm_job_t *j;
 
         decode_err = -E_IN_PARAM;
         switch (opcode) {
         case KMSG_OP_VFS_OPEN:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_OPEN "t",
-                                               &str, &param1, &param2, &rp);
+                                               &str,
+                                               &param1,
+                                               &param2,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_MKDIRAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_MKDIRAT "t",
-                                               &str, &param1, &rp);
+                                               &str,
+                                               &param1,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_UNLINKAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_UNLINKAT "t",
-                                               &str, &param1, &rp);
+                                               &str,
+                                               &param1,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_NEWFSTATAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_NEWFSTATAT "t",
-                                               &str, &param1, &param2, &rp);
+                                               &str,
+                                               &param1,
+                                               &param2,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_CHDIR:
         case KMSG_OP_VFS_VALIDATE_DIR:
-                decode_err = ipc_serial_decode(
-                        km->payload, km->hdr.payload_len,
-                        (opcode == KMSG_OP_VFS_CHDIR) ? VFS_KMSG_FMT_CHDIR "t"
-                                                      : VFS_KMSG_FMT_VALIDATE_DIR "t",
-                        &str, &rp);
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
+                                               (opcode == KMSG_OP_VFS_CHDIR) ?
+                                                       VFS_KMSG_FMT_CHDIR "t" :
+                                                       VFS_KMSG_FMT_VALIDATE_DIR
+                                                       "t",
+                                               &str,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_FACCESSAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_FACCESSAT "t",
-                                               &str, &param1, &param2, &rp);
+                                               &str,
+                                               &param1,
+                                               &param2,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_RENAMEAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_RENAMEAT "t",
-                                               &str, &str2, &param1, &rp);
+                                               &str,
+                                               &str2,
+                                               &param1,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_LINKAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_LINKAT "t",
-                                               &str, &str2, &param1, &rp);
+                                               &str,
+                                               &str2,
+                                               &param1,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_READLINKAT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_READLINKAT "t",
-                                               &str, &param1, &param2, &rp);
+                                               &str,
+                                               &param1,
+                                               &param2,
+                                               &rp);
                 break;
         case KMSG_OP_VFS_MOUNT:
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_MOUNT "t",
-                                               &str, &str2, &param1, &rp);
+                                               &str,
+                                               &str2,
+                                               &str3,
+                                               &param1,
+                                               &rp);
                 break;
         default:
                 break;
         }
 
-        if (decode_err != REND_SUCCESS || !str) {
+        if (decode_err != REND_SUCCESS) {
                 vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
                 return;
         }
-        if ((opcode == KMSG_OP_VFS_RENAMEAT || opcode == KMSG_OP_VFS_LINKAT
-             || opcode == KMSG_OP_VFS_MOUNT)
+        if (opcode == KMSG_OP_VFS_MOUNT) {
+                if (!str) {
+                        str = "";
+                }
+        } else if (!str) {
+                vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
+                return;
+        }
+        if ((opcode == KMSG_OP_VFS_RENAMEAT || opcode == KMSG_OP_VFS_LINKAT)
             && !str2) {
+                vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
+                return;
+        }
+        if (opcode == KMSG_OP_VFS_MOUNT && (!str2 || !str3)) {
                 vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
                 return;
         }
@@ -414,11 +457,20 @@ static void vfs_fsm_on_path(u32 opcode, const kmsg_t *km, const char *hint)
                 vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_ENOMEM);
                 return;
         }
-        strncpy(j->path, str, sizeof(j->path) - 1);
-        j->path[sizeof(j->path) - 1] = '\0';
-        if (str2) {
-                strncpy(j->path2, str2, sizeof(j->path2) - 1);
+        if (opcode == KMSG_OP_VFS_MOUNT) {
+                strncpy(j->source, str, sizeof(j->source) - 1);
+                j->source[sizeof(j->source) - 1] = '\0';
+                strncpy(j->path, str2, sizeof(j->path) - 1);
+                j->path[sizeof(j->path) - 1] = '\0';
+                strncpy(j->path2, str3, sizeof(j->path2) - 1);
                 j->path2[sizeof(j->path2) - 1] = '\0';
+        } else {
+                strncpy(j->path, str, sizeof(j->path) - 1);
+                j->path[sizeof(j->path) - 1] = '\0';
+                if (str2) {
+                        strncpy(j->path2, str2, sizeof(j->path2) - 1);
+                        j->path2[sizeof(j->path2) - 1] = '\0';
+                }
         }
         switch (opcode) {
         case KMSG_OP_VFS_OPEN:
@@ -502,9 +554,13 @@ void vfs_fsm_on_client_msg(const kmsg_t *km)
         }
 
         if (opcode == KMSG_OP_VFS_GETDENTS64) {
-                decode_err = ipc_serial_decode(km->payload, km->hdr.payload_len,
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
                                                VFS_KMSG_FMT_GETDENTS64 "t",
-                                               &param1, &param2, &param3, &rp);
+                                               &param1,
+                                               &param2,
+                                               &param3,
+                                               &rp);
                 if (decode_err != REND_SUCCESS
                     || !vfs_fsm_pid_from_reply(hint, rp, &pid)) {
                         vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
@@ -524,11 +580,15 @@ void vfs_fsm_on_client_msg(const kmsg_t *km)
         }
 
         if (opcode == KMSG_OP_VFS_READ || opcode == KMSG_OP_VFS_WRITE) {
-                decode_err = ipc_serial_decode(
-                        km->payload, km->hdr.payload_len,
-                        (opcode == KMSG_OP_VFS_READ) ? VFS_KMSG_FMT_READ "t"
-                                                     : VFS_KMSG_FMT_WRITE "t",
-                        &param1, &param2, &param3, &rp);
+                decode_err = ipc_serial_decode(km->payload,
+                                               km->hdr.payload_len,
+                                               (opcode == KMSG_OP_VFS_READ) ?
+                                                       VFS_KMSG_FMT_READ "t" :
+                                                       VFS_KMSG_FMT_WRITE "t",
+                                               &param1,
+                                               &param2,
+                                               &param3,
+                                               &rp);
                 if (decode_err != REND_SUCCESS
                     || !vfs_fsm_pid_from_reply(hint, rp, &pid)) {
                         vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
@@ -539,8 +599,8 @@ void vfs_fsm_on_client_msg(const kmsg_t *km)
                         vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_ENOMEM);
                         return;
                 }
-                j->kind = (opcode == KMSG_OP_VFS_READ) ? VFS_KIND_READ
-                                                       : VFS_KIND_WRITE;
+                j->kind = (opcode == KMSG_OP_VFS_READ) ? VFS_KIND_READ :
+                                                         VFS_KIND_WRITE;
                 j->handle = (u32)param1;
                 j->user_buf = param2;
                 j->count = param3;
@@ -559,34 +619,62 @@ void vfs_fsm_on_client_msg(const kmsg_t *km)
                 case KMSG_OP_VFS_CLOSE:
                 case KMSG_OP_VFS_HANDLE_RETAIN:
                         decode_err = ipc_serial_decode(
-                                km->payload, km->hdr.payload_len,
-                                (opcode == KMSG_OP_VFS_CLOSE)
-                                        ? VFS_KMSG_FMT_CLOSE "t"
-                                        : VFS_KMSG_FMT_HANDLE_RETAIN "t",
-                                &param1, &rp);
+                                km->payload,
+                                km->hdr.payload_len,
+                                (opcode == KMSG_OP_VFS_CLOSE) ?
+                                        VFS_KMSG_FMT_CLOSE "t" :
+                                        VFS_KMSG_FMT_HANDLE_RETAIN "t",
+                                &param1,
+                                &rp);
                         break;
                 case KMSG_OP_VFS_FSTAT:
-                        decode_err = ipc_serial_decode(
-                                km->payload, km->hdr.payload_len,
-                                VFS_KMSG_FMT_FSTAT "t", &param1, &param2, &rp);
+                        decode_err = ipc_serial_decode(km->payload,
+                                                       km->hdr.payload_len,
+                                                       VFS_KMSG_FMT_FSTAT "t",
+                                                       &param1,
+                                                       &param2,
+                                                       &rp);
                         break;
                 case KMSG_OP_VFS_LSEEK:
-                        decode_err = ipc_serial_decode(
-                                km->payload, km->hdr.payload_len,
-                                VFS_KMSG_FMT_LSEEK "t", &param1, &param2,
-                                &param3, &rp);
+                        decode_err = ipc_serial_decode(km->payload,
+                                                       km->hdr.payload_len,
+                                                       VFS_KMSG_FMT_LSEEK "t",
+                                                       &param1,
+                                                       &param2,
+                                                       &param3,
+                                                       &rp);
                         break;
                 case KMSG_OP_VFS_UMOUNT:
-                        decode_err = ipc_serial_decode(
-                                km->payload, km->hdr.payload_len,
-                                VFS_KMSG_FMT_UMOUNT "t", &str, &param1, &rp);
+                        decode_err = ipc_serial_decode(km->payload,
+                                                       km->hdr.payload_len,
+                                                       VFS_KMSG_FMT_UMOUNT "t",
+                                                       &str,
+                                                       &param1,
+                                                       &rp);
                         break;
-                case KMSG_OP_VFS_BACKEND_REGISTER:
+                case KMSG_OP_VFS_BACKEND_REGISTER: {
+                        Thread_Base *data_thr = NULL;
+                        u32 caps32 = 0;
+                        u32 flags32 = 0;
+
                         decode_err = ipc_serial_decode(
-                                km->payload, km->hdr.payload_len,
-                                VFS_KMSG_FMT_BACKEND_REGISTER "t", &str, &str2,
-                                &param1, &param2, &rp);
+                                km->payload,
+                                km->hdr.payload_len,
+                                VFS_KMSG_FMT_BACKEND_REGISTER "t",
+                                &str,
+                                &str2,
+                                &caps32,
+                                &flags32,
+                                &data_thr,
+                                &rp);
+                        if (decode_err == REND_SUCCESS) {
+                                result = vfs_backend_register(
+                                        str, str2, caps32, flags32, data_thr);
+                                vfs_fsm_reply_oneshot(rp ? rp : hint, result);
+                                return;
+                        }
                         break;
+                }
                 case KMSG_OP_VFS_DUP3:
                 case KMSG_OP_VFS_PIPE2:
                 case KMSG_OP_VFS_GETCWD:
@@ -595,22 +683,15 @@ void vfs_fsm_on_client_msg(const kmsg_t *km)
                         vfs_fsm_reply_oneshot(rp ? rp : hint, result);
                         return;
                 default:
-                        decode_err = ipc_serial_decode(km->payload,
-                                                       km->hdr.payload_len, "t",
-                                                       &rp);
-                        result = (decode_err == REND_SUCCESS) ? -LINUX_ENOSYS
-                                                              : -LINUX_EINVAL;
+                        decode_err = ipc_serial_decode(
+                                km->payload, km->hdr.payload_len, "t", &rp);
+                        result = (decode_err == REND_SUCCESS) ? -LINUX_ENOSYS :
+                                                                -LINUX_EINVAL;
                         vfs_fsm_reply_oneshot(rp ? rp : hint, result);
                         return;
                 }
                 if (decode_err != REND_SUCCESS) {
                         vfs_fsm_reply_oneshot(rp ? rp : hint, -LINUX_EINVAL);
-                        return;
-                }
-                if (opcode == KMSG_OP_VFS_BACKEND_REGISTER) {
-                        result = vfs_backend_register(str, str2, (u32)param1,
-                                                      (u32)param2);
-                        vfs_fsm_reply_oneshot(rp ? rp : hint, result);
                         return;
                 }
                 if (!vfs_fsm_pid_from_reply(hint, rp, &pid)) {
@@ -632,8 +713,8 @@ void vfs_fsm_on_client_msg(const kmsg_t *km)
                         result = vfs_fstat_handle(pid, (u32)param1, param2);
                         break;
                 case KMSG_OP_VFS_LSEEK:
-                        result = vfs_lseek_handle((u32)param1, (i64)param2,
-                                                  (i32)param3);
+                        result = vfs_lseek_handle(
+                                (u32)param1, (i64)param2, (i32)param3);
                         break;
                 case KMSG_OP_VFS_UMOUNT:
                         result = vfs_mount_unregister(str, param1);

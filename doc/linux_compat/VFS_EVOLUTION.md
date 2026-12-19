@@ -87,7 +87,7 @@ servers/{vfs,cpio,ramfs,…}/  namespace / page cache / mount；leaf 分模块�
 | PC-8 | LRU / 热页策略 | ✅ | 文件级 active/inactive + `page_list_node` 页 touch |
 | **BE-1** | **后端消息框架** | ✅ | 全 IPC：`vfs_backend_ipc_call` → 各 backend 线程 |
 | **BE-2** | **cpio flush=drop** | ✅ | `VFS_BACKEND_CAP_FLUSH_DROP`；不写回镜像 |
-| **BE-3** | **blkdev 线程 stub** | 🚧 | `vfs_blkdev_port` + `vfs_cpio/ramfs_backend_port` |
+| **BE-3** | **blkdev 真盘 FSM** | ✅ | `blk_vdN_listen`；cpio/ramfs 仍 `vfs_*_backend_port` |
 
 **fd 表（用途 A）不参与 PC 线**：open/read 仍 **fd → server handle → inode → page cache**；不在 fd slice 里塞文件 bytes（除非未来 mmap 专门设计）。
 
@@ -160,7 +160,7 @@ servers/{vfs,cpio,ramfs,…}/  namespace / page cache / mount；leaf 分模块�
 ## P3 — 挂载
 
 | P3-4 bind | ⬜ |
-| P3-5 后端切换 | ⬜ |
+| P3-5 后端切换 | ✅ mount 表路由 + source + 按设备实例 + 双盘。归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md) |
 | 其余 | ✅ |
 
 ---
@@ -178,6 +178,7 @@ servers/{vfs,cpio,ramfs,…}/  namespace / page cache / mount；leaf 分模块�
 | P5-2 statx | ⬜ |
 | P5-4 readlink/symlink | ⬜ |
 | P5-5 path kmalloc scratch | ⬜ |
+| FAT `RENAME`/`LINK` | ⬜ 现 `ENOSYS`；不挡 mount 模型 |
 | 其余 | ✅ |
 
 ---
@@ -204,7 +205,7 @@ servers/{vfs,cpio,ramfs,…}/  namespace / page cache / mount；leaf 分模块�
 | P0 / P1 / M1 / M2 | **100%** |
 | fd 表 slice（用途 A） | **100%** |
 | P2 缓存（page_slice 统一） | **90%** |
-| P3 挂载 | **60%** |
+| P3 挂载 | **80%** |
 | P4 权限 | **50%** |
 | P5 syscall | **60%** |
 | P6 文档 | **85%** |
@@ -213,7 +214,7 @@ servers/{vfs,cpio,ramfs,…}/  namespace / page cache / mount；leaf 分模块�
 
 ## 下一批实现顺序（建议）
 
-1. **P3-5**：mount 真切换后端。
+1. **P3-4** bind mount（P3-5 已落地）。
 2. **PC-7 / O_DIRECT**；块设备 writeback。
 3. **P5-2** statx；**P6-7/8** 文档收尾。
 

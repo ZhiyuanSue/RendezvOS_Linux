@@ -72,7 +72,9 @@ static vaddr vfs_inode_source_kva(const vfs_inode_t *ino)
                 return 0;
         }
 
-        if (ino->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE) {
+        /* ramfs maps WRITE_SOURCE+WRITE_CACHE; FAT WRITE_SOURCE is a cluster id. */
+        if ((ino->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE)
+            && (ino->backend_caps & VFS_BACKEND_CAP_WRITE_CACHE)) {
                 ram = (ramfs_entry_t *)ino->storage;
                 return ram->data ? (vaddr)ram->data : 0;
         }
@@ -91,7 +93,8 @@ static vaddr vfs_inode_source_kva(const vfs_inode_t *ino)
 static ramfs_entry_t *vfs_inode_ramfs_storage(const vfs_inode_t *ino)
 {
         if (!ino || !ino->storage
-            || !(ino->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE)) {
+            || !(ino->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE)
+            || !(ino->backend_caps & VFS_BACKEND_CAP_WRITE_CACHE)) {
                 return NULL;
         }
 
@@ -238,6 +241,7 @@ static bool vfs_pcache_flush_entry(vfs_pcache_entry_t *ent)
         }
 
         if (!(ent->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE)
+            || !(ent->backend_caps & VFS_BACKEND_CAP_WRITE_CACHE)
             || !ent->storage) {
                 ent->dirty = false;
                 return true;
@@ -736,7 +740,8 @@ static i64 vfs_pcache_read_direct(const vfs_inode_t *ino, u64 offset, void *buf,
                 len = ino->size - offset;
         }
 
-        if (ino->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE) {
+        if ((ino->backend_caps & VFS_BACKEND_CAP_WRITE_SOURCE)
+            && (ino->backend_caps & VFS_BACKEND_CAP_WRITE_CACHE)) {
                 ramfs_entry_t *ram = vfs_inode_ramfs_storage(ino);
 
                 if (!ram) {

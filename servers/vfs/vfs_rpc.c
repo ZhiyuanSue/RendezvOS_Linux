@@ -55,8 +55,14 @@ bool vfs_rpc_is_kern_client(const char *reply_port_name)
                 if (reply_port_name[i] != pfx[i])
                         return false;
         }
-        /* vfs_cli_k_<tag> */
-        return reply_port_name[pfx_len] == 'k' && reply_port_name[pfx_len + 1] == '_';
+        /* vfs_cli_k_<tag> or SERVER_UT vfs_cli_ut_<tid>_<seq> */
+        if (reply_port_name[pfx_len] == 'k'
+            && reply_port_name[pfx_len + 1] == '_') {
+                return true;
+        }
+        return reply_port_name[pfx_len] == 'u'
+               && reply_port_name[pfx_len + 1] == 't'
+               && reply_port_name[pfx_len + 2] == '_';
 }
 
 linux_proc_resource_t *vfs_task_user_for_pid(pid_t pid)

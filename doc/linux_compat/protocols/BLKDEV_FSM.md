@@ -3,14 +3,17 @@
 叶子块设备 Server（`vfs_blkdev`）。遵守 [`FSM_SERVER.md`](FSM_SERVER.md)。  
 **仅本线程**触摸 virtio / 假盘；完成靠 **IRQ → 数据线程 inbox**，禁止在 handler 内阻塞等设备。
 
+盘 I/O 主线已归档：[`../archive/DISK_FAT32_PLAN.md`](../archive/DISK_FAT32_PLAN.md)。  
+**Blk data 线程 = 设备临界区**：他人只发 IPC。禁止再加 cas_lock / busy / 同址 mutex。FAT 不得直调 virtio。
+
 ---
 
 ## 1. 线程与端口
 
 | 角色 | 行为 |
 |------|------|
-| **控制线程** | 阻塞 `recv` listen（`vfs_blkdev_port`）；配对后 `ipc_system_deliver_to(data)` |
-| **数据线程** | `ipc_fsm_data_loop`：dispatch 下表 opcode；空 inbox 则 `schedule` |
+| **控制线程** | 具名 listen `blk_vdN_listen`（一块盘一个实例）：BIND 交出该盘 blk data 线程；UT 消息仍转发 data inbox |
+| **数据线程** | 无 port；`ipc_fsm_data_loop` 只 drain inbox；空则 `schedule` |
 | **ISR** | ack + `ipc_fsm_post_to_data(BLK_MSG_IRQ_DONE)`（system proxy） |
 
 Caller（FAT nest / 同步 kern 路径）身份与回复约定：过渡期仍支持 TLV `'t'`（具名 reply port 或 `@n` cookie）；FSM 续跑字段见 §4。
@@ -26,7 +29,7 @@ Caller（FAT nest / 同步 kern 路径）身份与回复约定：过渡期仍支
 | `BLK_ST_RW_WAIT_IRQ` | 已 `virtqueue_add` + kick，等待 `BLK_MSG_IRQ_DONE` |
 | `BLK_ST_REPLY` | I/O 结束，即将回复 caller（瞬态，回复后 → IDLE） |
 
-假盘（无 virtio）：`READ`/`WRITE` 在 `BLK_ST_RW_PROG` 内同步拷贝后直接 `REPLY`，不进 `WAIT_IRQ`。
+`DEFINE_INIT` 为每块在场 virtio 起对应实例。该盘 FAT 尚未完成 boot 直读时，`vfs_fat32_boot_io_done_dev(N)` 为假，本盘 data **不得**占 virtio。假盘（无 virtio）：只起 `vd0`；`READ`/`WRITE` 在 `BLK_ST_RW_PROG` 内同步拷贝后直接 `REPLY`，不进 `WAIT_IRQ`。
 
 **排队**：`WAIT_IRQ` / `RW_PROG` 期间若又 dequeue 到 `READ`/`WRITE`，链入 `pending` 队列；回到 `IDLE` 再取。
 

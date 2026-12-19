@@ -86,11 +86,18 @@ void virtio_vq_isr_ack_wake(struct virtio_device *vdev,
 error_t virtio_vq_wait_buf(struct virtqueue *vq, struct virtio_vq_waiter *w,
                            void **cookie_out, u32 *len_out);
 
+#define VIRTIO_TRANSPORT_SLOT_MAX 2u
+
 /**
  * Transport probes by virtio device id (e.g. @c VIRTIO_ID_BLOCK).
  * Fills @p vdev_out with a static transport-owned device (prepare done).
+ * @c virtio_*_probe is slot 0; @c virtio_*_probe_nth binds the Nth match.
  */
 error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out);
 error_t virtio_mmio_probe(u32 virtio_device_id, struct virtio_device **vdev_out);
+error_t virtio_pci_probe_nth(u32 virtio_device_id, u32 nth,
+                             struct virtio_device **vdev_out);
+error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
+                              struct virtio_device **vdev_out);
 
 #endif

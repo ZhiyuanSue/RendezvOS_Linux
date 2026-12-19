@@ -12,9 +12,9 @@
 |------|------|
 | **Demo（导师）** | QEMU 串口跑 `/bin/ls`（static busybox） |
 | **Regression** | 52/52 via **initramfs** + busybox `run_all`（`user.json` filesystem/busybox） |
-| **长期** | initramfs 作为 **只读根（rescue / 瘦 bootstrap）** 长期存在；测例与大 payload 外置到 **disk image**（提案见 [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)） |
+| **长期** | initramfs 作为 **只读根（rescue / 瘦 bootstrap）** 长期存在；测例与大 payload 外置到 **disk image**（已落地，方案归档 [`archive/DISK_FAT32_PLAN.md`](archive/DISK_FAT32_PLAN.md)） |
 
-**第一版已不做 / 已过期表述**: 当年「不做 virtio」仅约束 Phase 4 bootstrap。**现行下一刀**以 [`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md) 为准（virtio-blk **轮询** + FAT32；确认前不写驱动）。仍非目标：ext2、完整 `mount` 语义、vDSO、动态链接。
+**第一版已不做 / 已过期表述**: 当年「不做 virtio」仅约束 Phase 4 bootstrap。盘 I/O 已落地并归档 [`archive/DISK_FAT32_PLAN.md`](archive/DISK_FAT32_PLAN.md)。现行下一刀见 [`NEXT_PLAN.md`](NEXT_PLAN.md)。仍非目标：ext2、vDSO、动态链接。
 
 ---
 
@@ -131,7 +131,7 @@ vfs_server 启动
 ```
 
 `/`` 即 cpio 根；`getcwd` 返回 `"/"`。  
-**Phase 4.1+**: 实现 `mount` 时，可把 cpio 视为已 mount 的 root；或 mount tmpfs 覆盖 `/tmp` 等——与 demo 无关可后做。
+**Phase 4.1+**: 实现 `mount` 时，可把 cpio 视为已 mount 的 root；或 mount tmpfs 覆盖 `/tmp` 等——与 demo 无关可后做。现行 mount 模型见 [`VFS_ARCHITECTURE.md`](VFS_ARCHITECTURE.md)；方案归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。
 
 ---
 

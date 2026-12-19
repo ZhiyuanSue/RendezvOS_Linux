@@ -156,7 +156,7 @@ compat **假定** core 已提供下列机制；**不要求** core 理解 Linux�
 
 在 **core v0.1.0 已有** 的匿名 port + `should_block_hook`（`20` §6.8）上做 compat：waiter **嵌入** `Message_Port_t`，WAIT=`recv_msg`，WAKE=`ipc_system_try_deliver`。**不**新加 core waitqueue；**不**裸 `thread_set_status` 冒充阻塞。
 
-见 [`doc/ai/DECISIONS.md`](../ai/DECISIONS.md) 同日条目。PRIVATE WAIT/WAKE/**timeout** 已落地；完整 glibc pthread / shared / requeue 仍分阶段。存储：[`DISK_FAT32_PLAN.md`](DISK_FAT32_PLAN.md)（提案）。
+见 [`doc/ai/DECISIONS.md`](../ai/DECISIONS.md) 同日条目。PRIVATE WAIT/WAKE/**timeout** 已落地；完整 glibc pthread / shared / requeue 仍分阶段。存储：盘 I/O 已落地，方案归档 [`archive/DISK_FAT32_PLAN.md`](archive/DISK_FAT32_PLAN.md)。
 
 ---
 

@@ -329,6 +329,15 @@ static const char *vfs_ns_backend_port(const char *path)
         return port;
 }
 
+static i64 vfs_ns_fill_backend_path(const char *abs, const char *port,
+                                    char *out, u64 out_cap)
+{
+        if (!vfs_mount_backend_path(abs, port, out, out_cap)) {
+                return -LINUX_ENAMETOOLONG;
+        }
+        return 0;
+}
+
 static bool vfs_ns_populate_failed;
 
 static bool vfs_ns_populate_cb(const char *path, const cpio_rofs_stat_t *st,
@@ -426,7 +435,6 @@ i64 vfs_namespace_lookup_prepare(const char *path, vfs_inode_t *out,
         const vfs_ns_node_t *node;
         vfs_mount_view_t mount_view;
         const char *port;
-        char path_buf[VFS_PATH_MAX];
 
         if (!path || !out || !port_out || !be_path || be_path_cap == 0) {
                 return -LINUX_EINVAL;
@@ -442,68 +450,29 @@ i64 vfs_namespace_lookup_prepare(const char *path, vfs_inode_t *out,
         }
 
         /*
-         * Routing order (one mental model):
-         *   1) overlay ns shadow (writable /tmp etc.)
-         *   2) longest-prefix mount (/disk → vfat, …)
-         *   3) cpio ns catalog (REG_ROOT populate)
+         * Routing: overlay shadow first, then longest-prefix covering mount.
+         * `/` is a cpio mount; writable leftovers go to the overlay mount.
          */
         node = vfs_ns_lookup_node(norm, false);
         if (node && node->overlay && !node->deleted) {
-                if (!vfs_ns_path_of(node, path_buf, sizeof(path_buf))) {
-                        return -LINUX_ENAMETOOLONG;
-                }
-                if (strlen(path_buf) + 1 > be_path_cap) {
-                        return -LINUX_ENAMETOOLONG;
-                }
-                strncpy(be_path, path_buf, be_path_cap - 1);
-                be_path[be_path_cap - 1] = '\0';
                 port = vfs_backend_overlay_port();
                 if (!port) {
                         return -LINUX_ENXIO;
+                }
+                if (vfs_ns_fill_backend_path(norm, port, be_path, be_path_cap)
+                    < 0) {
+                        return -LINUX_ENAMETOOLONG;
                 }
                 *port_out = port;
                 return 1;
         }
 
         if (vfs_mount_view_for_path(norm, &mount_view)) {
-                /*
-                 * ramfs mounts store absolute paths (mkdir at mount time).
-                 * Disk filesystems (vfat, …) see paths relative to the mount.
-                 */
-                if (strcmp_s(mount_view.fstype, VFS_BACKEND_FSTYPE_RAMFS,
-                             VFS_BACKEND_FSTYPE_MAX)
-                    == 0) {
-                        if (strlen(norm) + 1 > be_path_cap)
-                                return -LINUX_ENAMETOOLONG;
-                        strncpy(be_path, norm, be_path_cap - 1);
-                        be_path[be_path_cap - 1] = '\0';
-                } else if (!vfs_mount_relpath(norm, mount_view.target, be_path,
-                                             be_path_cap)) {
+                if (!vfs_mount_relpath(norm, mount_view.target, be_path,
+                                       be_path_cap)) {
                         return -LINUX_ENAMETOOLONG;
                 }
                 *port_out = mount_view.backend_port;
-                return 1;
-        }
-
-        if (!node) {
-                return vfs_ns_err_noent();
-        }
-
-        if (!vfs_ns_path_of(node, path_buf, sizeof(path_buf))) {
-                return -LINUX_ENAMETOOLONG;
-        }
-        if (strlen(path_buf) + 1 > be_path_cap) {
-                return -LINUX_ENAMETOOLONG;
-        }
-        strncpy(be_path, path_buf, be_path_cap - 1);
-        be_path[be_path_cap - 1] = '\0';
-
-        if (node->in_cpio) {
-                port = vfs_backend_root_port();
-                if (!port) {
-                        return -LINUX_ENXIO;
-                }
-                *port_out = port;
                 return 1;
         }
 
@@ -559,6 +528,9 @@ i64 vfs_namespace_mkdir_prepare(const char *path, u32 mode,
         if (!port) {
                 return -LINUX_ENXIO;
         }
+        if (vfs_ns_fill_backend_path(norm, port, norm_out, norm_cap) < 0) {
+                return -LINUX_ENAMETOOLONG;
+        }
 
         {
                 vfs_mount_view_t mount_view;
@@ -567,7 +539,6 @@ i64 vfs_namespace_mkdir_prepare(const char *path, u32 mode,
                     && mount_view.backend_port
                     && strcmp_s(port, mount_view.backend_port, VFS_PATH_MAX)
                                == 0) {
-                        /* Writable mount (e.g. ramfs): mkdir on backend only. */
                         *port_out = port;
                         *mode_out = mode;
                         *need_commit = false;
@@ -604,7 +575,12 @@ i64 vfs_namespace_mkdir_commit(const char *norm, u32 mode)
         if (!node) {
                 port = vfs_ns_backend_port(norm);
                 if (port) {
-                        (void)vfs_backend_unlink(port, norm);
+                        char be_path[VFS_PATH_MAX];
+
+                        if (vfs_mount_backend_path(
+                                    norm, port, be_path, sizeof(be_path))) {
+                                (void)vfs_backend_unlink(port, be_path);
+                        }
                 }
                 return vfs_ns_err_nomem();
         }
@@ -626,7 +602,6 @@ i64 vfs_namespace_create_prepare(const char *path, u32 mode, vfs_inode_t *out,
         vfs_ns_node_t *node;
         const char *port;
         i64 ret;
-        char path_buf[VFS_PATH_MAX];
 
         if (!path || !port_out || !norm_out || norm_cap == 0 || !mode_out
             || !need_commit) {
@@ -646,6 +621,9 @@ i64 vfs_namespace_create_prepare(const char *path, u32 mode, vfs_inode_t *out,
         port = vfs_ns_backend_port(norm);
         if (!port) {
                 return -LINUX_ENXIO;
+        }
+        if (vfs_ns_fill_backend_path(norm, port, norm_out, norm_cap) < 0) {
+                return -LINUX_ENAMETOOLONG;
         }
 
         {
@@ -671,23 +649,17 @@ i64 vfs_namespace_create_prepare(const char *path, u32 mode, vfs_inode_t *out,
                  * Existing file: caller must LOOKUP (return 2) to check
                  * writable / fill @out — do not block here.
                  */
-                if (!vfs_ns_path_of(node, path_buf, sizeof(path_buf))) {
-                        return -LINUX_ENAMETOOLONG;
-                }
-                if (strlen(path_buf) + 1 > norm_cap) {
-                        return -LINUX_ENAMETOOLONG;
-                }
-                strncpy(norm_out, path_buf, norm_cap - 1);
-                norm_out[norm_cap - 1] = '\0';
                 if (node->overlay) {
                         port = vfs_backend_overlay_port();
-                } else if (node->in_cpio) {
-                        port = vfs_backend_root_port();
                 } else {
                         return vfs_ns_err_noent();
                 }
                 if (!port) {
                         return -LINUX_ENXIO;
+                }
+                if (vfs_ns_fill_backend_path(norm, port, norm_out, norm_cap)
+                    < 0) {
+                        return -LINUX_ENAMETOOLONG;
                 }
                 *port_out = port;
                 *mode_out = mode;
@@ -720,7 +692,12 @@ i64 vfs_namespace_create_commit(const char *norm, u32 mode, vfs_inode_t *out)
         if (!node) {
                 port = vfs_ns_backend_port(norm);
                 if (port) {
-                        (void)vfs_backend_unlink(port, norm);
+                        char be_path[VFS_PATH_MAX];
+
+                        if (vfs_mount_backend_path(
+                                    norm, port, be_path, sizeof(be_path))) {
+                                (void)vfs_backend_unlink(port, be_path);
+                        }
                 }
                 return vfs_ns_err_nomem();
         }
@@ -763,7 +740,28 @@ i64 vfs_namespace_unlink_prepare(const char *path, const char **port_out,
 
         node = vfs_ns_lookup_node(norm, false);
         if (!node) {
-                return vfs_ns_err_noent();
+                vfs_mount_view_t mount_view;
+                u32 caps;
+
+                if (!vfs_mount_view_for_path(norm, &mount_view)
+                    || vfs_path_is_root(mount_view.target)) {
+                        return vfs_ns_err_noent();
+                }
+                caps = vfs_backend_caps_for_port(mount_view.backend_port);
+                if ((caps & VFS_BACKEND_CAP_WRITE_SOURCE) == 0) {
+                        return vfs_ns_err_noent();
+                }
+                if (vfs_ns_fill_backend_path(norm,
+                                             mount_view.backend_port,
+                                             norm_out,
+                                             norm_cap)
+                    < 0) {
+                        return -LINUX_ENAMETOOLONG;
+                }
+                *port_out = mount_view.backend_port;
+                *need_backend = true;
+                *need_commit = false;
+                return 1;
         }
 
         if (node->is_dir) {
@@ -779,6 +777,10 @@ i64 vfs_namespace_unlink_prepare(const char *path, const char **port_out,
                 port = vfs_ns_backend_port(norm);
                 if (!port) {
                         return -LINUX_ENXIO;
+                }
+                if (vfs_ns_fill_backend_path(norm, port, norm_out, norm_cap)
+                    < 0) {
+                        return -LINUX_ENAMETOOLONG;
                 }
                 *port_out = port;
                 *need_backend = true;
@@ -845,15 +847,8 @@ i64 vfs_namespace_readdir_prepare(const char *dirpath, u64 index,
                  * Root mount `/` keeps ns readdir so overlay children stay
                  * visible alongside the cpio catalog.
                  */
-                if (strcmp_s(mount_view.fstype, VFS_BACKEND_FSTYPE_RAMFS,
-                             VFS_BACKEND_FSTYPE_MAX)
-                    == 0) {
-                        if (strlen(norm) + 1 > be_path_cap)
-                                return -LINUX_ENAMETOOLONG;
-                        strncpy(be_path, norm, be_path_cap - 1);
-                        be_path[be_path_cap - 1] = '\0';
-                } else if (!vfs_mount_relpath(norm, mount_view.target, be_path,
-                                             be_path_cap)) {
+                if (!vfs_mount_relpath(norm, mount_view.target, be_path,
+                                       be_path_cap)) {
                         return -LINUX_ENAMETOOLONG;
                 }
                 *port_out = mount_view.backend_port;

@@ -3,7 +3,58 @@
 > **Purpose**: Record **paired** x86_64 / aarch64 runs after proc/signal/wait milestones.
 > Harness PASS alone is insufficient — compare **stdout structure** and kernel-side noise.
 
-**Last updated**: 2026-12-18（FAT 步进 FSM · **x86_64 + aarch64**）
+**Last updated**: 2026-12-19（mount M0–M3 按设备实例 + 双盘 · **x86_64 + aarch64**）
+
+---
+
+## 2026-12-19 — mount M3：按设备 blk/FAT、umount 停实例、双盘
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`** | **`pass=53 fail=0`** |
+| `SERVER_UT=1` | **`ALL PASS`** `pass=103 fail=0 skip=0` | 同左 |
+| CMDLINE | `sh /disk/tests/run_all.sh`（默认镜像，测例未链入） | 同左 |
+| Disks | `vd0` `disk.img` 131072 sectors；`vd1` `disk2.img` 32768 sectors | 同左 |
+| SMP | 4 | 4 |
+| Shutdown | clean `KERNEL: System halted.` | 同左 |
+
+**compat**: listen `blk_vdN_listen` / `fat_vdN_listen`。boot 挂 `/disk`←`vd0`、`/disk2`←`vd1`，kern-read `/disk2/whoami`。`SERVER_UT` OPEN `/disk2/whoami`；umount `/disk2` 停 `fat_vd1` 后再挂。aarch64 virtio-mmio 按 MMIO 地址降序绑定，对齐 QEMU 命令行 `vd0`/`vd1`。默认 `SERVER_UT=0` 已复跑 x86_64 `run_all` 53/53。
+
+---
+
+## 2026-12-19 — mount 模型 M1–M2 + 单盘 FAT 随 mount
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`** | **`pass=53 fail=0`** |
+| `SERVER_UT=1` | **`ALL PASS`** `pass=100 fail=0 skip=0` | 同左 |
+| CMDLINE | `sh /disk/tests/run_all.sh`（默认镜像，测例未链入） | 同左 |
+| Rootfs | cpio=busybox `/`；测例 ELF 在 FAT `disk.img` → `/disk/tests` | 同左 |
+| SMP | 4 | 4 |
+| Shutdown | clean `KERNEL: System halted.` | 同左 |
+
+**compat**: lookup 只走 mount 表。`VFS_KMSG_FMT_MOUNT` 带 `source`；无 source 的 vfat → `ENODEV`。boot 在 overlay 之后才 `vfs_fat32_ensure_started`。`test_mount`（`/dev/vda2` → `./mnt`）仍 PASS。`SERVER_UT` 把 `vfs_cli_ut_*` 当内核 client，OPEN 不再被身份检查挡掉。
+
+---
+
+## 2026-12-18 — FAT 可写 FSM + `/disk` gate 复跑
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`** | **`pass=53 fail=0`** |
+| `SERVER_UT=1` | **`ALL PASS`** `pass=93 fail=0 skip=6` | 同左 |
+| CMDLINE | `sh /disk/tests/run_all.sh`（默认镜像，测例未链入） | 同左 |
+| Rootfs | cpio=busybox `/`；测例 ELF 在 FAT `disk.img` → `/disk/tests` | 同左 |
+| SMP | 4 | 4 |
+| Shutdown | clean `KERNEL: System halted.` | 同左 |
+
+**compat**: FAT WRITE/TRUNC/FLUSH/CREATE/MKDIR/UNLINK 走可恢复 `fat32_step_t`；缺簇 nest READ、脏窗口 nest WRITE；成功步进先记 `step_done` 再刷盘。`/disk` 写路由到 vfat（`WRITE_SOURCE`）；page cache 仅 ramfs（`WRITE_SOURCE+WRITE_CACHE`）。`SERVER_UT=1` 覆盖 FAT 入站 opcode（含 CREATE/MKDIR/UNLINK）。默认 `SERVER_UT=0` 不链 `servers/*/tests`。`vfs::OPEN` 对 `/disk/tests/manifest` 仍 SKIP（既有 6 skip）。
 
 ---
 

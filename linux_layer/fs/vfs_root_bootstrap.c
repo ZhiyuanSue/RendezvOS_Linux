@@ -13,7 +13,12 @@
 
 #include "fat32_rofs.h"
 #include "vfs_backend.h"
+#include "vfs_mount.h"
 #include "vfs_root.h"
+#include <linux_compat/fs/vfs_kern_load.h>
+#include <linux_compat/virtio/virtio_blk.h>
+#include <rendezvos/mm/allocator.h>
+#include <rendezvos/mm/page_slice.h>
 
 extern char rootfs_cpio_start[];
 extern char rootfs_cpio_end[];
@@ -45,14 +50,14 @@ void linux_vfs_wait_backends_ready(void)
  * Boot thread is allowed to block on VFS reply (not a Server data plane).
  * Mount table mutations stay on VFS data via KMSG_OP_VFS_MOUNT.
  */
-static i64 linux_vfs_kern_mount(const char *target, const char *fstype, u64 flags)
+static i64 linux_vfs_kern_mount(const char *source, const char *target,
+                                const char *fstype, u64 flags, const char *tag)
 {
         Named_Message_Port_t *reply;
         char name[PORT_NAME_LEN_MAX];
         i64 ret;
         size_t i = 0;
         const char *pfx = VFS_CLIENT_PORT_PREFIX;
-        const char *tag = "mnt_disk";
         size_t j;
 
         while (pfx[i] && i + 1 < sizeof(name)) {
@@ -75,6 +80,7 @@ static i64 linux_vfs_kern_mount(const char *target, const char *fstype, u64 flag
                                                  reply,
                                                  KMSG_OP_VFS_MOUNT,
                                                  VFS_KMSG_FMT_MOUNT,
+                                                 source,
                                                  target,
                                                  fstype,
                                                  flags);
@@ -86,15 +92,64 @@ void linux_vfs_try_mount_disk(void)
 {
         i64 ret;
 
-        /* FAT: open+register done; blk serving; data loop entered. */
-        while (!vfs_fat32_boot_ready())
-                schedule(percpu(core_tm));
+        ret = linux_vfs_kern_mount("", "/", VFS_BACKEND_FSTYPE_CPIO, 0,
+                                   "mnt_root");
+        if (ret < 0) {
+                pr_error("[VFS] boot mount / failed: %lld\n", (long long)ret);
+        } else {
+                pr_info("[VFS] boot mount / ok\n");
+        }
 
-        ret = linux_vfs_kern_mount("/disk", VFS_BACKEND_FSTYPE_VFAT, 0);
+        ret = linux_vfs_kern_mount("",
+                                   "/",
+                                   VFS_BACKEND_FSTYPE_RAMFS,
+                                   VFS_MOUNT_OVERLAY,
+                                   "mnt_ovl");
+        if (ret < 0) {
+                pr_error("[VFS] boot overlay mount failed: %lld\n",
+                         (long long)ret);
+        } else {
+                pr_info("[VFS] boot overlay mount ok\n");
+        }
+
+        /* Mount establishes the FAT instance; boot may block until it serves. */
+        vfs_fat32_wait_ready_dev(0);
+
+        ret = linux_vfs_kern_mount("vd0", "/disk", VFS_BACKEND_FSTYPE_VFAT, 0,
+                                   "mnt_disk");
         if (ret < 0) {
                 pr_error("[VFS] boot mount /disk failed: %lld\n",
                          (long long)ret);
         } else {
                 pr_info("[VFS] boot mount /disk ok\n");
+        }
+
+        if (virtio_blk_count() > 1) {
+                vfs_fat32_wait_ready_dev(1);
+                ret = linux_vfs_kern_mount("vd1",
+                                           "/disk2",
+                                           VFS_BACKEND_FSTYPE_VFAT,
+                                           0,
+                                           "mnt_dk2");
+                if (ret < 0) {
+                        pr_error("[VFS] boot mount /disk2 failed: %lld\n",
+                                 (long long)ret);
+                } else {
+                        struct allocator *alloc = percpu(kallocator);
+                        struct page_slice *slice = NULL;
+                        i64 n;
+
+                        pr_info("[VFS] boot mount /disk2 ok\n");
+                        n = vfs_kern_read_file_slice("/disk2/whoami",
+                                                     alloc,
+                                                     &slice);
+                        if (n != 0 || !slice) {
+                                pr_error("[VFS] /disk2/whoami read failed: %lld\n",
+                                         (long long)n);
+                        } else {
+                                pr_info("[VFS] /disk2/whoami ok\n");
+                                page_slice_destroy(&slice);
+                        }
+                }
         }
 }

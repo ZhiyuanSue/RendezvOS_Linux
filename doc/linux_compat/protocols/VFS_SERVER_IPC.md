@@ -22,7 +22,7 @@
 
 - **pid**：从 `vfs_cli_<pid>` 解析，用于 user 内存访问；**不再**做 server 侧 fd 表索引。
 - **序列化真源**：data 线程单飞跑 namespace/handle（表无内部锁）；control 只做会合与转发。
-- Nested **request** → backend listen port；nested **reply** → transfer 到 data inbox（`@n` / `VFS_MSG_BE_DONE`）。
+- Nested **request** → FSM backend data 线程（`deliver_to`）；cpio/ramfs 仍走具名 listen。nested **reply** → transfer 到 data inbox（`@n` / `VFS_MSG_BE_DONE`）。
 
 等待面 backend（blk / fat）与 VFS 同为 FSM；见 [`BLKDEV_FSM.md`](BLKDEV_FSM.md) / [`FAT32_FSM.md`](FAT32_FSM.md)。
 

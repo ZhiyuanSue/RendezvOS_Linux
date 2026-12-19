@@ -91,9 +91,10 @@ struct virtio_pci_priv {
         volatile u8 *isr;
 };
 
-static struct virtio_device g_pci_vdev;
-static struct virtio_pci_priv g_pci_priv;
-static struct virtqueue *g_pci_vqs[1];
+static struct virtio_device g_pci_vdev[VIRTIO_TRANSPORT_SLOT_MAX];
+static struct virtio_pci_priv g_pci_priv[VIRTIO_TRANSPORT_SLOT_MAX];
+static struct virtqueue *g_pci_vqs[VIRTIO_TRANSPORT_SLOT_MAX][1];
+static bool g_pci_slot_used[VIRTIO_TRANSPORT_SLOT_MAX];
 
 static u32 pci_cfg_read32(struct pci_node *pdev, u8 off)
 {
@@ -373,16 +374,24 @@ static const struct virtio_config_ops virtio_pci_ops = {
         .ack_irq = pci_ack_irq,
 };
 
-error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+error_t virtio_pci_probe_nth(u32 virtio_device_id, u32 nth,
+                             struct virtio_device **vdev_out)
 {
         struct device_match matches[3];
         u16 modern, trans;
         struct device_node *dev;
         struct pci_node *pdev;
         error_t err;
+        u32 seen = 0;
 
-        if (!vdev_out || !virtio_pci_ids_for(virtio_device_id, &modern, &trans))
+        if (!vdev_out || nth >= VIRTIO_TRANSPORT_SLOT_MAX
+            || !virtio_pci_ids_for(virtio_device_id, &modern, &trans))
                 return -E_IN_PARAM;
+
+        if (g_pci_slot_used[nth]) {
+                *vdev_out = &g_pci_vdev[nth];
+                return REND_SUCCESS;
+        }
 
         memset(matches, 0, sizeof(matches));
         matches[0].type = DEVICE_MATCH_PCI;
@@ -393,8 +402,15 @@ error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
         matches[1].device = trans;
         matches[2].type = DEVICE_MATCH_END;
 
-        dev = device_find_matching(NULL, matches, NULL);
-        pdev = device_to_pci(dev);
+        pdev = NULL;
+        for (dev = device_find_matching(NULL, matches, NULL); dev;
+             dev = device_find_matching(dev, matches, NULL)) {
+                if (seen == nth) {
+                        pdev = device_to_pci(dev);
+                        break;
+                }
+                seen++;
+        }
         if (!pdev)
                 return -E_RENDEZVOS;
 
@@ -404,36 +420,49 @@ error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
                 return err;
         }
 
-        memset(&g_pci_priv, 0, sizeof(g_pci_priv));
-        memset(&g_pci_vdev, 0, sizeof(g_pci_vdev));
-        g_pci_priv.pdev = pdev;
-        g_pci_vdev.priv = &g_pci_priv;
-        g_pci_vdev.dev = &pdev->dev_node;
-        g_pci_vdev.ops = &virtio_pci_ops;
-        g_pci_vdev.device_id = virtio_device_id;
-        g_pci_vdev.vqs = g_pci_vqs;
-        g_pci_vdev.num_vqs = 1;
-        g_pci_vdev.irq_local = IRQ_LOCAL_ID_INVALID;
-        g_pci_vdev.irq_cpu = CPU_ID_INVALID;
+        memset(&g_pci_priv[nth], 0, sizeof(g_pci_priv[nth]));
+        memset(&g_pci_vdev[nth], 0, sizeof(g_pci_vdev[nth]));
+        g_pci_priv[nth].pdev = pdev;
+        g_pci_vdev[nth].priv = &g_pci_priv[nth];
+        g_pci_vdev[nth].dev = &pdev->dev_node;
+        g_pci_vdev[nth].ops = &virtio_pci_ops;
+        g_pci_vdev[nth].device_id = virtio_device_id;
+        g_pci_vdev[nth].vqs = g_pci_vqs[nth];
+        g_pci_vdev[nth].num_vqs = 1;
+        g_pci_vdev[nth].irq_local = IRQ_LOCAL_ID_INVALID;
+        g_pci_vdev[nth].irq_cpu = CPU_ID_INVALID;
 
-        err = virtio_pci_find_caps(&g_pci_priv);
+        err = virtio_pci_find_caps(&g_pci_priv[nth]);
         if (err != REND_SUCCESS) {
                 pr_error("[virtio-pci] modern caps not found\n");
                 (void)device_unprepare(&pdev->dev_node);
                 return err;
         }
 
-        *vdev_out = &g_pci_vdev;
+        g_pci_slot_used[nth] = true;
+        *vdev_out = &g_pci_vdev[nth];
         return REND_SUCCESS;
+}
+
+error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+{
+        return virtio_pci_probe_nth(virtio_device_id, 0, vdev_out);
 }
 
 #else /* !_X86_64_ */
 
-error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+error_t virtio_pci_probe_nth(u32 virtio_device_id, u32 nth,
+                             struct virtio_device **vdev_out)
 {
         (void)virtio_device_id;
+        (void)nth;
         (void)vdev_out;
         return -E_RENDEZVOS;
+}
+
+error_t virtio_pci_probe(u32 virtio_device_id, struct virtio_device **vdev_out)
+{
+        return virtio_pci_probe_nth(virtio_device_id, 0, vdev_out);
 }
 
 #endif

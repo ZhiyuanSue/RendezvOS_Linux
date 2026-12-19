@@ -19,7 +19,7 @@
 
 ## 2. 查找顺序
 
-`vfs_namespace_lookup`：树 walk → `deleted` / `mount_covered` → 填 `vfs_inode_t`（cpio 指针或 ramfs 缓冲）。
+现行 lookup：overlay ns shadow → 最长前缀 mount。`/` 是 cpio mount，overlay 是 ramfs mount，`/disk` / `/disk2` 是 vfat。方案归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。
 
 ---
 
@@ -61,7 +61,7 @@
 ✅ rename/link + bootstrap perm
 ⬜ page cache → page_slice（PC-2）
 ⬜ kern load 与 read 统一（PC-4）
-⬜ mount 后端切换（P3-5）
+✅ mount 后端切换（P3-5）：路径、source、按设备实例、双盘
 ```
 
 Live 细节：[`VFS_IMPLEMENTATION_STATUS.md`](VFS_IMPLEMENTATION_STATUS.md)。

@@ -4,8 +4,11 @@
 #include "vfs_backend_ipc.h"
 #include "vfs.h"
 
+#include <common/atomic.h>
+#include <common/refcount.h>
 #include <common/string.h>
 #include <linux_compat/errno.h>
+#include <linux_compat/fs/blkdev_fsm.h>
 #include <linux_compat/fs/fat32_fsm.h>
 #include <linux_compat/initcall.h>
 #include <linux_compat/ipc/fsm_hang_timeout.h>
@@ -28,42 +31,80 @@
  * FAT32 FSM — doc/linux_compat/protocols/FAT32_FSM.md
  * Control forwards listen → data; wait on blk via nest resp inbox.
  * Parser is resumable fat32_step_t; miss fills one cluster then resume.
+ * Writes dirty the window / FAT cache, nest BLK_MSG_WRITE, then resume.
  */
 
 extern struct Port_Table *global_port_table;
 
-static u32 vfs_fat32_service_id;
-static Thread_Base *vfs_fat32_control_ptr;
-static Thread_Base *vfs_fat32_data_ptr;
-static bool vfs_fat32_server_done;
-static fat32_rofs_t *vfs_fat32_fs;
-static volatile bool vfs_fat32_boot_ready_flag;
-static volatile bool vfs_fat32_boot_io_done_flag;
-static vfs_inode_t vfs_fat32_blk_ino;
-static ipc_fsm_server_t vfs_fat32_fsm;
+typedef struct vfs_fat32_inst {
+        u32 idx;
+        char fat_listen[PORT_NAME_LEN_MAX];
+        char blk_listen[PORT_NAME_LEN_MAX];
+        u32 service_id;
+        Thread_Base *control_ptr;
+        Thread_Base *data_ptr;
+        bool server_done;
+        volatile u64 start_lock;
+        fat32_rofs_t *fs;
+        volatile bool boot_ready_flag;
+        volatile bool boot_io_done_flag;
+        vfs_inode_t blk_ino;
+        ipc_fsm_server_t fsm;
+        Thread_Base *blk_data_thr;
+        u32 blk_service_id;
+        struct vfs_fat32_job *jobs;
+        struct vfs_fat32_job *send_owner;
+        struct vfs_fat32_job *io_job;
+        volatile bool data_exited;
+        volatile bool control_exited;
+} vfs_fat32_inst_t;
+
+static vfs_fat32_inst_t g_fat[VFS_DISK_MAX];
+
+
+bool vfs_fat32_boot_ready_dev(u32 dev)
+{
+        if (dev >= VFS_DISK_MAX)
+                return false;
+        return g_fat[dev].boot_ready_flag;
+}
 
 bool vfs_fat32_boot_ready(void)
 {
-        return vfs_fat32_boot_ready_flag;
+        return vfs_fat32_boot_ready_dev(0);
+}
+
+bool vfs_fat32_boot_io_done_dev(u32 dev)
+{
+        if (dev >= VFS_DISK_MAX)
+                return false;
+        /*
+         * Blk must not own virtio until this disk's FAT boot I/O finishes.
+         * An unmounted disk keeps blk waiting; that data thread only schedules.
+         */
+        if (!g_fat[dev].server_done)
+                return false;
+        return g_fat[dev].boot_io_done_flag;
 }
 
 bool vfs_fat32_boot_io_done(void)
 {
-        return vfs_fat32_boot_io_done_flag;
+        return vfs_fat32_boot_io_done_dev(0);
 }
 
 /* Boot-only: blk leaf must not own virtio yet. */
 static i64 vfs_fat32_boot_blk_read(u64 offset, void *buf, u64 len, void *ctx)
 {
+        vfs_fat32_inst_t *f = ctx;
         struct allocator *alloc = percpu(kallocator);
         u8 *sec;
         u64 done = 0;
         u64 size;
 
-        (void)ctx;
-        if (!buf || !virtio_blk_present())
+        if (!f || !buf || !virtio_blk_present_dev(f->idx))
                 return -LINUX_ENODEV;
-        size = virtio_blk_capacity_sectors() * VIRTIO_BLK_SECTOR_SIZE;
+        size = virtio_blk_capacity_sectors_dev(f->idx)
+               * VIRTIO_BLK_SECTOR_SIZE;
         if (offset >= size)
                 return 0;
         if (len > size - offset)
@@ -86,14 +127,15 @@ static i64 vfs_fat32_boot_blk_read(u64 offset, void *buf, u64 len, void *ctx)
                         chunk = len - done;
 
                 if (in_sec == 0 && chunk == VIRTIO_BLK_SECTOR_SIZE) {
-                        err = virtio_blk_read_sectors(sector,
-                                                      (u8 *)buf + done, 1);
+                        err = virtio_blk_read_sectors_dev(
+                                f->idx, sector, (u8 *)buf + done, 1);
                         if (err != REND_SUCCESS) {
                                 alloc->m_free(alloc, sec);
                                 return -LINUX_EIO;
                         }
                 } else {
-                        err = virtio_blk_read_sectors(sector, sec, 1);
+                        err = virtio_blk_read_sectors_dev(
+                                f->idx, sector, sec, 1);
                         if (err != REND_SUCCESS) {
                                 alloc->m_free(alloc, sec);
                                 return -LINUX_EIO;
@@ -111,10 +153,24 @@ enum vfs_fat32_op {
         VFS_FAT32_OP_LOOKUP = 1,
         VFS_FAT32_OP_READ,
         VFS_FAT32_OP_READDIR,
+        VFS_FAT32_OP_WRITE,
+        VFS_FAT32_OP_TRUNC,
+        VFS_FAT32_OP_FLUSH,
+        VFS_FAT32_OP_CREATE,
+        VFS_FAT32_OP_MKDIR,
+        VFS_FAT32_OP_UNLINK,
+};
+
+enum vfs_fat32_io {
+        VFS_FAT32_IO_NONE = 0,
+        VFS_FAT32_IO_READ,
+        VFS_FAT32_IO_WIN,
+        VFS_FAT32_IO_FAT,
 };
 
 typedef struct vfs_fat32_job {
         struct vfs_fat32_job *next;
+        vfs_fat32_inst_t *inst;
         fat_fsm_state_t state;
         char reply[PORT_NAME_LEN_MAX];
 
@@ -134,16 +190,22 @@ typedef struct vfs_fat32_job {
         u64 clus_len;
         u64 miss_off;
         bool miss;
+        bool dirty;
+        bool step_done;
+        i64 step_ret;
+        fat32_rofs_stat_t st_done;
         u64 blk_off;
         u64 blk_len;
+        enum vfs_fat32_io io;
+        u32 fat_copy;
+        u64 fat_pos;
+        u64 size_arg;
+        u32 mode;
+        const void *wbuf;
         fat32_step_t walk;
         ipc_rpc_nest_tx_t nest;
         fsm_hang_timeout_t hang;
 } vfs_fat32_job_t;
-
-static vfs_fat32_job_t *vfs_fat32_jobs; /* active list */
-static vfs_fat32_job_t *vfs_fat32_send_owner; /* single nest send */
-static vfs_fat32_job_t *vfs_fat32_io_job;
 
 static vfs_fat32_job_t *vfs_fat32_job_alloc(void)
 {
@@ -161,7 +223,7 @@ static vfs_fat32_job_t *vfs_fat32_job_alloc(void)
 
 static void vfs_fat32_arm_wait_hang(vfs_fat32_job_t *j, const char *tag)
 {
-        Thread_Base *data = vfs_fat32_fsm.data_thr;
+        Thread_Base *data = j && j->inst ? j->inst->fsm.data_thr : NULL;
 
         if (!j)
                 return;
@@ -186,13 +248,15 @@ static void vfs_fat32_job_free(vfs_fat32_job_t *j)
 
 static void vfs_fat32_jobs_add(vfs_fat32_job_t *j)
 {
-        j->next = vfs_fat32_jobs;
-        vfs_fat32_jobs = j;
+        vfs_fat32_inst_t *f = j->inst;
+
+        j->next = f->jobs;
+        f->jobs = j;
 }
 
 static void vfs_fat32_jobs_del(vfs_fat32_job_t *j)
 {
-        vfs_fat32_job_t **pp = &vfs_fat32_jobs;
+        vfs_fat32_job_t **pp = &j->inst->jobs;
 
         while (*pp) {
                 if (*pp == j) {
@@ -204,20 +268,20 @@ static void vfs_fat32_jobs_del(vfs_fat32_job_t *j)
         }
 }
 
-static vfs_fat32_job_t *vfs_fat32_job_by_cookie(u64 cookie)
+static vfs_fat32_job_t *vfs_fat32_job_by_cookie(vfs_fat32_inst_t *f, u64 cookie)
 {
         vfs_fat32_job_t *j;
 
-        for (j = vfs_fat32_jobs; j; j = j->next) {
+        for (j = f->jobs; j; j = j->next) {
                 if (j->nest.cookie == cookie)
                         return j;
         }
         return NULL;
 }
 
-static void vfs_fat32_reply(const char *rp, i64 result)
+static void vfs_fat32_reply(vfs_fat32_inst_t *f, const char *rp, i64 result)
 {
-        if (!ipc_rpc_reply_to_caller(vfs_fat32_service_id,
+        if (!ipc_rpc_reply_to_caller(f->service_id,
                                      IPC_RPC_RESP_OPCODE_DEFAULT,
                                      IPC_RPC_RESP_FMT_DEFAULT,
                                      rp,
@@ -229,24 +293,27 @@ static void vfs_fat32_reply(const char *rp, i64 result)
 
 static void vfs_fat32_complete(vfs_fat32_job_t *j, i64 result)
 {
+        vfs_fat32_inst_t *f;
         char reply[PORT_NAME_LEN_MAX];
 
         if (!j)
                 return;
+        f = j->inst;
         strncpy(reply, j->reply, sizeof(reply) - 1u);
         reply[sizeof(reply) - 1u] = '\0';
-        if (vfs_fat32_send_owner == j)
-                vfs_fat32_send_owner = NULL;
+        if (f && f->send_owner == j)
+                f->send_owner = NULL;
         vfs_fat32_jobs_del(j);
         vfs_fat32_job_free(j);
-        vfs_fat32_reply(reply, result);
+        if (f)
+                vfs_fat32_reply(f, reply, result);
 }
 
 static i64 vfs_fat32_window_read(u64 offset, void *buf, u64 len, void *ctx)
 {
-        vfs_fat32_job_t *j = vfs_fat32_io_job;
+        vfs_fat32_inst_t *f = ctx;
+        vfs_fat32_job_t *j = f ? f->io_job : NULL;
 
-        (void)ctx;
         if (!j || !buf || !j->scratch || j->bpc == 0)
                 return -LINUX_EINVAL;
         if (len != 0 && offset + len < offset)
@@ -261,21 +328,79 @@ static i64 vfs_fat32_window_read(u64 offset, void *buf, u64 len, void *ctx)
         return -LINUX_EAGAIN;
 }
 
+static i64 vfs_fat32_window_write(u64 offset, const void *buf, u64 len,
+                                  void *ctx)
+{
+        vfs_fat32_inst_t *f = ctx;
+        vfs_fat32_job_t *j = f ? f->io_job : NULL;
+        u32 bpc;
+
+        if (!j || !buf || !j->scratch)
+                return -LINUX_EINVAL;
+        bpc = j->bpc ? j->bpc : fat32_rofs_bpc(f->fs);
+        if (len != 0 && offset + len < offset)
+                return -LINUX_EINVAL;
+        if (j->clus_len != 0 && offset >= j->clus_off
+            && offset + len <= j->clus_off + j->clus_len) {
+                memcpy(j->scratch + (offset - j->clus_off), buf, (size_t)len);
+                j->dirty = true;
+                return (i64)len;
+        }
+        /*
+         * Full aligned cluster write can take the window without a disk
+         * read. A dirty window for another cluster must be flushed first.
+         */
+        if (j->dirty
+            && !(j->clus_len != 0 && offset >= j->clus_off
+                 && offset < j->clus_off + j->clus_len))
+                return -LINUX_EAGAIN;
+        if (bpc != 0 && len == bpc && (offset % bpc) == 0) {
+                memcpy(j->scratch, buf, (size_t)len);
+                j->clus_off = offset;
+                j->clus_len = bpc;
+                j->dirty = true;
+                return (i64)len;
+        }
+        j->miss = true;
+        j->miss_off = offset;
+        return -LINUX_EAGAIN;
+}
+
+static void vfs_fat32_ino_fields(vfs_fat32_inst_t *f, const vfs_inode_t *ino,
+                                 fat32_rofs_stat_t *st, u32 *parent, char *nm,
+                                 u64 nm_cap)
+{
+        st->first_cluster = FAT32_INO_CLUS(ino->storage);
+        st->size = (u32)ino->size;
+        st->is_dir = ino->is_dir;
+        st->mode = ino->mode;
+        *parent = FAT32_INO_PARENT(ino->storage);
+        if (*parent < 2)
+                *parent = fat32_rofs_root_clus(f->fs);
+        if (!vfs_path_basename(ino->path, nm, nm_cap))
+                nm[0] = '\0';
+}
+
 static i64 vfs_fat32_fill_inode(vfs_fat32_job_t *j, const fat32_rofs_stat_t *st)
 {
+        u32 parent;
+
         if (!j->ino_out || !st)
                 return -LINUX_EINVAL;
+        parent = fat32_step_parent_clus(&j->walk);
+        if (vfs_path_is_root(j->path))
+                parent = 0;
         memset(j->ino_out, 0, sizeof(*j->ino_out));
         vfs_inode_fill_path(j->ino_out, j->path);
-        j->ino_out->backend_port = VFS_BACKEND_PORT_FAT32;
+        j->ino_out->backend_port = j->inst->fat_listen;
         j->ino_out->backend_caps =
-                vfs_backend_caps_for_port(VFS_BACKEND_PORT_FAT32);
-        j->ino_out->storage = (void *)(uintptr_t)st->first_cluster;
+                vfs_backend_caps_for_port(j->inst->fat_listen);
+        j->ino_out->storage = FAT32_INO_PACK(st->first_cluster, parent);
         j->ino_out->mode = st->mode;
         j->ino_out->size = st->size;
         j->ino_out->nlink = 1;
         j->ino_out->is_dir = st->is_dir;
-        j->ino_out->writable = false;
+        j->ino_out->writable = !st->is_dir;
         return 0;
 }
 
@@ -286,7 +411,7 @@ static bool vfs_fat32_ensure_scratch(vfs_fat32_job_t *j)
 
         if (j->scratch)
                 return true;
-        bpc = fat32_rofs_bpc(vfs_fat32_fs);
+        bpc = fat32_rofs_bpc(j->inst->fs);
         if (!a || !a->m_alloc || bpc == 0)
                 return false;
         j->scratch = a->m_alloc(a, bpc);
@@ -298,7 +423,7 @@ static bool vfs_fat32_ensure_scratch(vfs_fat32_job_t *j)
 
 static void vfs_fat32_prepare_miss_slot(vfs_fat32_job_t *j)
 {
-        u32 bpc = j->bpc ? j->bpc : fat32_rofs_bpc(vfs_fat32_fs);
+        u32 bpc = j->bpc ? j->bpc : fat32_rofs_bpc(j->inst->fs);
 
         if (bpc == 0)
                 bpc = 512;
@@ -316,26 +441,30 @@ static void vfs_fat32_commit_filled_slot(vfs_fat32_job_t *j)
 }
 
 static void vfs_fat32_progress(vfs_fat32_job_t *j, i64 nested_result);
-static bool vfs_fat32_retry_sends(void);
+static bool vfs_fat32_retry_sends(vfs_fat32_inst_t *f);
 
 static error_t vfs_fat32_issue_blk(vfs_fat32_job_t *j)
 {
         error_t e;
         void *slot_buf = j->scratch;
+        u32 opc = (j->io == VFS_FAT32_IO_READ) ? BLK_MSG_READ : BLK_MSG_WRITE;
 
-        if (vfs_fat32_send_owner && vfs_fat32_send_owner != j)
+        if (j->inst->send_owner && j->inst->send_owner != j)
                 return -E_REND_AGAIN;
 
-        e = ipc_rpc_nest_tx_start(&j->nest,
-                                  VFS_BACKEND_PORT_BLKDEV,
-                                  FAT_MSG_READ /* == BLK_MSG_READ */,
-                                  "pqqp",
-                                  &vfs_fat32_blk_ino,
-                                  j->blk_off,
-                                  j->blk_len,
-                                  slot_buf);
+        if (!j->inst->blk_data_thr || !j->inst->blk_service_id)
+                return -E_RENDEZVOS;
+        e = ipc_rpc_nest_tx_start_thr(&j->nest,
+                                      j->inst->blk_data_thr,
+                                      j->inst->blk_service_id,
+                                      opc,
+                                      "pqqp",
+                                      &j->inst->blk_ino,
+                                      j->blk_off,
+                                      j->blk_len,
+                                      slot_buf);
         if (e == REND_SUCCESS) {
-                vfs_fat32_send_owner = NULL;
+                j->inst->send_owner = NULL;
                 j->state = FAT_ST_WAIT_BLK;
                 vfs_fat32_arm_wait_hang(j, "fat WAIT_BLK");
                 fsm_tr("fat nest→blk cookie=%llu off=%llu len=%llu op=%d\n",
@@ -346,7 +475,7 @@ static error_t vfs_fat32_issue_blk(vfs_fat32_job_t *j)
                 return REND_SUCCESS;
         }
         if (e == -E_REND_AGAIN) {
-                vfs_fat32_send_owner = j;
+                j->inst->send_owner = j;
                 j->state = FAT_ST_WAIT_BLK_SEND;
                 vfs_fat32_arm_wait_hang(j, "fat WAIT_BLK_SEND");
                 fsm_tr("fat nest→blk AGAIN cookie=%llu\n",
@@ -363,7 +492,7 @@ static void vfs_fat32_progress(vfs_fat32_job_t *j, i64 nested_result)
         i64 r;
         error_t e;
 
-        if (!vfs_fat32_fs) {
+        if (!j->inst->fs) {
                 vfs_fat32_complete(j, -LINUX_ENODEV);
                 return;
         }
@@ -377,11 +506,24 @@ static void vfs_fat32_progress(vfs_fat32_job_t *j, i64 nested_result)
                        (int)j->op);
                 if (nested_result < 0 || (u64)nested_result != j->blk_len) {
                         vfs_fat32_complete(j,
-                                           nested_result < 0 ? nested_result
-                                                             : -LINUX_EIO);
+                                           nested_result < 0 ? nested_result :
+                                                               -LINUX_EIO);
                         return;
                 }
-                vfs_fat32_commit_filled_slot(j);
+                if (j->io == VFS_FAT32_IO_READ)
+                        vfs_fat32_commit_filled_slot(j);
+                else if (j->io == VFS_FAT32_IO_WIN)
+                        j->dirty = false;
+                else if (j->io == VFS_FAT32_IO_FAT) {
+                        u64 chunk = j->blk_len;
+
+                        j->fat_pos += chunk;
+                        if (j->fat_pos >= fat32_rofs_fat_bytes(j->inst->fs)) {
+                                j->fat_pos = 0;
+                                j->fat_copy++;
+                        }
+                }
+                j->io = VFS_FAT32_IO_NONE;
                 ipc_rpc_nest_tx_clear(&j->nest);
         }
 
@@ -390,38 +532,104 @@ static void vfs_fat32_progress(vfs_fat32_job_t *j, i64 nested_result)
                 return;
         }
 
-        j->miss = false;
         j->state = FAT_ST_OP_PROG;
-        fat32_rofs_set_read(vfs_fat32_fs, vfs_fat32_window_read, NULL);
-        vfs_fat32_io_job = j;
+        fat32_rofs_set_read(j->inst->fs, vfs_fat32_window_read, j->inst);
+        fat32_rofs_set_write(j->inst->fs, vfs_fat32_window_write, j->inst);
 
-        r = fat32_step_run(&j->walk, &st);
+        if (!j->step_done && j->op != VFS_FAT32_OP_FLUSH) {
+                j->miss = false;
+                j->inst->io_job = j;
+                r = fat32_step_run(&j->walk, &st);
+                j->inst->io_job = NULL;
 
-        vfs_fat32_io_job = NULL;
+                /*
+                 * Success must be recorded before a dirty-window WRITE.
+                 * Otherwise BLK_DONE re-enters the completed parser and
+                 * CREATE/WRITE livelock on nest flush.
+                 */
+                if (r < 0 && r != -LINUX_EAGAIN) {
+                        vfs_fat32_complete(j, r);
+                        return;
+                }
+                if (r >= 0) {
+                        j->step_done = true;
+                        j->step_ret = r;
+                        j->st_done = st;
+                        if (j->ino
+                            && (j->op == VFS_FAT32_OP_WRITE
+                                || j->op == VFS_FAT32_OP_TRUNC)) {
+                                j->ino->size = j->walk.st.size;
+                                j->ino->storage = FAT32_INO_PACK(
+                                        j->walk.st.first_cluster,
+                                        FAT32_INO_PARENT(j->ino->storage));
+                        }
+                }
+        } else if (j->op == VFS_FAT32_OP_FLUSH) {
+                j->step_done = true;
+                j->step_ret = 0;
+        }
 
-        if (j->miss) {
-                vfs_fat32_prepare_miss_slot(j);
+        if (j->dirty) {
+                j->io = VFS_FAT32_IO_WIN;
+                j->blk_off = j->clus_off;
+                j->blk_len = j->clus_len;
                 e = vfs_fat32_issue_blk(j);
                 if (e == REND_SUCCESS || e == -E_REND_AGAIN)
                         return;
                 vfs_fat32_complete(j, -LINUX_EIO);
                 return;
         }
-        if (r == -LINUX_EAGAIN) {
+        if (!j->step_done) {
+                if (j->miss) {
+                        j->io = VFS_FAT32_IO_READ;
+                        vfs_fat32_prepare_miss_slot(j);
+                        e = vfs_fat32_issue_blk(j);
+                        if (e == REND_SUCCESS || e == -E_REND_AGAIN)
+                                return;
+                        vfs_fat32_complete(j, -LINUX_EIO);
+                        return;
+                }
                 vfs_fat32_complete(j, -LINUX_EIO);
                 return;
         }
 
-        j->state = FAT_ST_REPLY;
-        if (j->op == VFS_FAT32_OP_LOOKUP) {
-                if (r < 0) {
-                        vfs_fat32_complete(j, r);
+        if (fat32_rofs_fat_dirty(j->inst->fs)
+            && (j->op == VFS_FAT32_OP_WRITE || j->op == VFS_FAT32_OP_TRUNC
+                || j->op == VFS_FAT32_OP_FLUSH || j->op == VFS_FAT32_OP_CREATE
+                || j->op == VFS_FAT32_OP_MKDIR
+                || j->op == VFS_FAT32_OP_UNLINK)) {
+                u64 fat_bytes = fat32_rofs_fat_bytes(j->inst->fs);
+                u32 fats = fat32_rofs_fats(j->inst->fs);
+                u64 chunk;
+                const u8 *cache =
+                        (const u8 *)fat32_rofs_fat_cache(j->inst->fs);
+
+                if (j->fat_copy >= fats) {
+                        fat32_rofs_fat_mark_clean(j->inst->fs);
+                } else if (cache && fat_bytes) {
+                        chunk = j->bpc;
+                        if (chunk > fat_bytes - j->fat_pos)
+                                chunk = fat_bytes - j->fat_pos;
+                        memcpy(j->scratch, cache + j->fat_pos, (size_t)chunk);
+                        j->io = VFS_FAT32_IO_FAT;
+                        j->blk_off = fat32_rofs_fat_off(j->inst->fs)
+                                     + (u64)j->fat_copy * fat_bytes
+                                     + j->fat_pos;
+                        j->blk_len = chunk;
+                        e = vfs_fat32_issue_blk(j);
+                        if (e == REND_SUCCESS || e == -E_REND_AGAIN)
+                                return;
+                        vfs_fat32_complete(j, -LINUX_EIO);
                         return;
                 }
-                vfs_fat32_complete(j, vfs_fat32_fill_inode(j, &st));
+        }
+
+        j->state = FAT_ST_REPLY;
+        if (j->op == VFS_FAT32_OP_LOOKUP) {
+                vfs_fat32_complete(j, vfs_fat32_fill_inode(j, &j->st_done));
                 return;
         }
-        vfs_fat32_complete(j, r);
+        vfs_fat32_complete(j, j->step_ret);
 }
 
 static void vfs_fat32_start_job(vfs_fat32_job_t *j)
@@ -431,16 +639,19 @@ static void vfs_fat32_start_job(vfs_fat32_job_t *j)
         vfs_fat32_progress(j, 0);
 }
 
-static bool vfs_fat32_retry_sends(void)
+static bool vfs_fat32_retry_sends(vfs_fat32_inst_t *f)
 {
-        vfs_fat32_job_t *j = vfs_fat32_send_owner;
+        vfs_fat32_job_t *j;
         error_t e;
 
+        if (!f)
+                return false;
+        j = f->send_owner;
         if (!j || j->state != FAT_ST_WAIT_BLK_SEND)
                 return false;
         e = ipc_rpc_nest_tx_retry_send(&j->nest);
         if (e == REND_SUCCESS) {
-                vfs_fat32_send_owner = NULL;
+                f->send_owner = NULL;
                 j->state = FAT_ST_WAIT_BLK;
                 vfs_fat32_arm_wait_hang(j, "fat WAIT_BLK");
                 return true;
@@ -458,6 +669,7 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
         vfs_dirent_t *dirent_out = NULL;
         void *buf = NULL;
         u64 offset = 0, len = 0, dir_index = 0;
+        vfs_fat32_inst_t *f = ctx;
         vfs_fat32_job_t *j;
         fat32_rofs_stat_t st;
         error_t err;
@@ -465,16 +677,18 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
         i64 nest_res = 0;
 
         (void)srv;
-        (void)ctx;
         (void)msg;
 
-        (void)vfs_fat32_retry_sends();
+        if (!f)
+                return;
+
+        (void)vfs_fat32_retry_sends(f);
 
         if (!km)
                 return;
 
         if (fsm_hang_timeout_is_timer_opcode(km->hdr.opcode)) {
-                for (j = vfs_fat32_jobs; j; j = j->next) {
+                for (j = f->jobs; j; j = j->next) {
                         if (fsm_hang_timeout_handle_kmsg(&j->hang, km))
                                 return;
                 }
@@ -482,74 +696,127 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
         }
 
         if (ipc_rpc_nest_resp_decode(km, &cookie, &nest_res)) {
-                j = vfs_fat32_job_by_cookie(cookie);
+                j = vfs_fat32_job_by_cookie(f, cookie);
                 if (!j)
                         return;
                 if (j->state != FAT_ST_WAIT_BLK
                     && j->state != FAT_ST_WAIT_BLK_SEND)
                         return;
                 vfs_fat32_progress(j, nest_res);
-                (void)vfs_fat32_retry_sends();
+                (void)vfs_fat32_retry_sends(f);
                 return;
         }
 
         switch (km->hdr.opcode) {
         case FAT_MSG_LOOKUP:
-                err = ipc_serial_decode(km->payload, km->hdr.payload_len, "spt",
-                                        &path, &ino_out, &rp);
+                err = ipc_serial_decode(km->payload,
+                                        km->hdr.payload_len,
+                                        "spt",
+                                        &path,
+                                        &ino_out,
+                                        &rp);
                 if (err != REND_SUCCESS)
                         goto bad;
                 break;
         case FAT_MSG_READ:
-                err = ipc_serial_decode(km->payload, km->hdr.payload_len,
-                                        "pqqpt", &ino, &offset, &len, &buf,
+                err = ipc_serial_decode(km->payload,
+                                        km->hdr.payload_len,
+                                        "pqqpt",
+                                        &ino,
+                                        &offset,
+                                        &len,
+                                        &buf,
                                         &rp);
                 if (err != REND_SUCCESS)
                         goto bad;
                 break;
         case FAT_MSG_READDIR:
-                err = ipc_serial_decode(km->payload, km->hdr.payload_len, "sqpt",
-                                        &path, &dir_index, &dirent_out, &rp);
+                err = ipc_serial_decode(km->payload,
+                                        km->hdr.payload_len,
+                                        "sqpt",
+                                        &path,
+                                        &dir_index,
+                                        &dirent_out,
+                                        &rp);
                 if (err != REND_SUCCESS)
                         goto bad;
                 break;
+        case FAT_MSG_WRITE:
+                err = ipc_serial_decode(km->payload,
+                                        km->hdr.payload_len,
+                                        "pqqpt",
+                                        &ino,
+                                        &offset,
+                                        &len,
+                                        &buf,
+                                        &rp);
+                if (err != REND_SUCCESS)
+                        goto bad;
+                break;
+        case FAT_MSG_TRUNC: {
+                u64 sz = 0;
+
+                err = ipc_serial_decode(
+                        km->payload, km->hdr.payload_len, "pqt", &ino, &sz, &rp);
+                if (err != REND_SUCCESS)
+                        goto bad;
+                offset = sz;
+                break;
+        }
         case FAT_MSG_FLUSH: {
                 void *igno = NULL;
 
-                err = ipc_serial_decode(km->payload, km->hdr.payload_len, "pt",
-                                        &igno, &rp);
-                if (err == REND_SUCCESS && rp)
-                        vfs_fat32_reply(rp, 0);
-                return;
+                err = ipc_serial_decode(
+                        km->payload, km->hdr.payload_len, "pt", &igno, &rp);
+                if (err != REND_SUCCESS)
+                        goto bad;
+                ino = igno;
+                break;
         }
-        case FAT_MSG_WRITE:
-        case FAT_MSG_TRUNC:
+        case FAT_MSG_CREATE:
+        case FAT_MSG_MKDIR: {
+                u64 mode64 = 0;
+
+                err = ipc_serial_decode(km->payload,
+                                        km->hdr.payload_len,
+                                        "sut",
+                                        &path,
+                                        &mode64,
+                                        &rp);
+                if (err != REND_SUCCESS)
+                        goto bad;
+                dir_index = mode64;
+                break;
+        }
+        case FAT_MSG_UNLINK:
+                err = ipc_serial_decode(
+                        km->payload, km->hdr.payload_len, "st", &path, &rp);
+                if (err != REND_SUCCESS)
+                        goto bad;
+                break;
         default: {
                 const char *trp = ipc_serial_payload_reply_port(
                         km->payload, km->hdr.payload_len);
-                i64 er = -LINUX_EROFS;
 
-                if (km->hdr.opcode == FAT_MSG_LOOKUP
-                    || km->hdr.opcode > FAT_MSG_READDIR)
-                        er = -LINUX_ENOSYS;
                 if (trp && trp[0])
-                        vfs_fat32_reply(trp, er);
+                        vfs_fat32_reply(f, trp, -LINUX_ENOSYS);
                 return;
         }
         }
 
-        if (!vfs_fat32_fs) {
+        if (!f->fs) {
                 if (rp)
-                        vfs_fat32_reply(rp, -LINUX_ENODEV);
+                        vfs_fat32_reply(f, rp, -LINUX_ENODEV);
                 return;
         }
 
         j = vfs_fat32_job_alloc();
         if (!j) {
                 if (rp)
-                        vfs_fat32_reply(rp, -LINUX_ENOMEM);
+                        vfs_fat32_reply(f, rp, -LINUX_ENOMEM);
                 return;
         }
+        j->inst = f;
         if (rp) {
                 strncpy(j->reply, rp, sizeof(j->reply) - 1u);
                 j->reply[sizeof(j->reply) - 1u] = '\0';
@@ -560,7 +827,7 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
                 j->op = VFS_FAT32_OP_LOOKUP;
                 strncpy(j->path, path ? path : "", sizeof(j->path) - 1);
                 j->ino_out = ino_out;
-                fat32_step_lookup_init(&j->walk, vfs_fat32_fs, j->path);
+                fat32_step_lookup_init(&j->walk, j->inst->fs, j->path);
                 break;
         case FAT_MSG_READ:
                 j->op = VFS_FAT32_OP_READ;
@@ -571,23 +838,94 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
                 if (!ino) {
                         vfs_fat32_job_free(j);
                         if (rp)
-                                vfs_fat32_reply(rp, -LINUX_EINVAL);
+                                vfs_fat32_reply(f, rp, -LINUX_EINVAL);
                         return;
                 }
-                st.first_cluster = (u32)(uintptr_t)ino->storage;
+                st.first_cluster = FAT32_INO_CLUS(ino->storage);
                 st.size = (u32)ino->size;
                 st.is_dir = ino->is_dir;
                 st.mode = ino->mode;
-                fat32_step_read_init(&j->walk, vfs_fat32_fs, &st, offset, buf,
-                                     len);
+                fat32_step_read_init(
+                        &j->walk, j->inst->fs, &st, offset, buf, len);
                 break;
         case FAT_MSG_READDIR:
                 j->op = VFS_FAT32_OP_READDIR;
                 strncpy(j->path, path ? path : "", sizeof(j->path) - 1);
                 j->dir_index = dir_index;
                 j->dirent_out = dirent_out;
-                fat32_step_readdir_init(&j->walk, vfs_fat32_fs, j->path,
-                                        dir_index, dirent_out);
+                fat32_step_readdir_init(
+                        &j->walk, j->inst->fs, j->path, dir_index, dirent_out);
+                break;
+        case FAT_MSG_WRITE: {
+                char nm[FAT32_ROFS_NAME_MAX + 1];
+                u32 parent;
+
+                j->op = VFS_FAT32_OP_WRITE;
+                j->ino = ino;
+                j->offset = offset;
+                j->len = len;
+                j->wbuf = buf;
+                if (!ino || !buf) {
+                        vfs_fat32_job_free(j);
+                        if (rp)
+                                vfs_fat32_reply(f, rp, -LINUX_EINVAL);
+                        return;
+                }
+                if (ino->is_dir) {
+                        vfs_fat32_job_free(j);
+                        if (rp)
+                                vfs_fat32_reply(f, rp, -LINUX_EISDIR);
+                        return;
+                }
+                vfs_fat32_ino_fields(f, ino, &st, &parent, nm, sizeof(nm));
+                st.is_dir = false;
+                fat32_step_write_init(&j->walk,
+                                      j->inst->fs,
+                                      &st,
+                                      parent,
+                                      nm,
+                                      offset,
+                                      buf,
+                                      len);
+                break;
+        }
+        case FAT_MSG_TRUNC: {
+                char nm[FAT32_ROFS_NAME_MAX + 1];
+                u32 parent;
+
+                j->op = VFS_FAT32_OP_TRUNC;
+                j->ino = ino;
+                j->size_arg = offset;
+                if (!ino) {
+                        vfs_fat32_job_free(j);
+                        if (rp)
+                                vfs_fat32_reply(f, rp, -LINUX_EINVAL);
+                        return;
+                }
+                vfs_fat32_ino_fields(f, ino, &st, &parent, nm, sizeof(nm));
+                fat32_step_trunc_init(
+                        &j->walk, j->inst->fs, &st, parent, nm, offset);
+                break;
+        }
+        case FAT_MSG_FLUSH:
+                j->op = VFS_FAT32_OP_FLUSH;
+                j->ino = ino;
+                break;
+        case FAT_MSG_CREATE:
+        case FAT_MSG_MKDIR:
+                j->op = (km->hdr.opcode == FAT_MSG_MKDIR) ? VFS_FAT32_OP_MKDIR :
+                                                            VFS_FAT32_OP_CREATE;
+                strncpy(j->path, path ? path : "", sizeof(j->path) - 1);
+                j->mode = (u32)dir_index;
+                fat32_step_create_init(&j->walk,
+                                       j->inst->fs,
+                                       j->path,
+                                       j->op == VFS_FAT32_OP_MKDIR);
+                break;
+        case FAT_MSG_UNLINK:
+                j->op = VFS_FAT32_OP_UNLINK;
+                strncpy(j->path, path ? path : "", sizeof(j->path) - 1);
+                fat32_step_unlink_init(&j->walk, j->inst->fs, j->path);
                 break;
         default:
                 vfs_fat32_job_free(j);
@@ -600,70 +938,87 @@ static void fat_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
 
 bad:
         if (rp)
-                vfs_fat32_reply(rp, -LINUX_EINVAL);
+                vfs_fat32_reply(f, rp, -LINUX_EINVAL);
         else {
                 const char *trp = ipc_serial_payload_reply_port(
                         km->payload, km->hdr.payload_len);
 
                 if (trp)
-                        vfs_fat32_reply(trp, -LINUX_EINVAL);
+                        vfs_fat32_reply(f, trp, -LINUX_EINVAL);
         }
 }
 
 static bool fat_idle(ipc_fsm_server_t *srv, void *ctx)
 {
         (void)srv;
-        (void)ctx;
-        return vfs_fat32_retry_sends();
+        return vfs_fat32_retry_sends(ctx);
 }
 
-static void vfs_fat32_data_entry(void)
+static void *vfs_fat32_data_entry(void *arg)
 {
+        vfs_fat32_inst_t *f = arg;
         i64 reg_ret;
         unsigned spins = 0;
 
+        if (!f)
+                return NULL;
+
+        f->data_ptr = get_cpu_current_thread();
+        f->fsm.data_thr = f->data_ptr;
+
         for (;;) {
-                if (virtio_blk_present())
+                if (virtio_blk_present_dev(f->idx))
                         break;
                 if (++spins > 10000000u) {
                         pr_error("[VFS/fat32] virtio-blk missing\n");
-                        vfs_fat32_boot_io_done_flag = true;
-                        vfs_fat32_boot_ready_flag = true;
-                        return;
+                        f->boot_io_done_flag = true;
+                        f->boot_ready_flag = true;
+                        f->data_exited = true;
+                        return NULL;
                 }
                 schedule(percpu(core_tm));
         }
 
-        memset(&vfs_fat32_blk_ino, 0, sizeof(vfs_fat32_blk_ino));
-        vfs_fat32_fs = fat32_rofs_open(vfs_fat32_boot_blk_read, NULL);
-        vfs_fat32_boot_io_done_flag = true;
-        if (!vfs_fat32_fs) {
-                vfs_fat32_boot_ready_flag = true;
-                return;
+        memset(&f->blk_ino, 0, sizeof(f->blk_ino));
+        f->fs = fat32_rofs_open(vfs_fat32_boot_blk_read, f);
+        f->boot_io_done_flag = true;
+        if (!f->fs) {
+                f->boot_ready_flag = true;
+                f->data_exited = true;
+                return NULL;
         }
-        if (!fat32_rofs_has_fat_cache(vfs_fat32_fs)) {
+        if (!fat32_rofs_has_fat_cache(f->fs)) {
                 pr_error("[VFS/fat32] FAT cache required for nest I/O\n");
-                fat32_rofs_close(vfs_fat32_fs);
-                vfs_fat32_fs = NULL;
-                vfs_fat32_boot_ready_flag = true;
-                return;
+                fat32_rofs_close(f->fs);
+                f->fs = NULL;
+                f->boot_ready_flag = true;
+                f->data_exited = true;
+                return NULL;
         }
 
-        fat32_rofs_set_read(vfs_fat32_fs, vfs_fat32_window_read, NULL);
+        fat32_rofs_set_read(f->fs, vfs_fat32_window_read, f);
+        fat32_rofs_set_write(f->fs, vfs_fat32_window_write, f);
 
         /*
          * One-shot register before data loop (not an in-loop wait).
          * /disk cover is mounted by boot thread via VFS_MOUNT — FAT must not
          * mutate the VFS mount table from this thread.
+         * WRITE_SOURCE routes creates onto FAT; page cache must not treat
+         * FAT storage as ramfs (WRITE_CACHE is ramfs-only).
+         * Hand VFS the data thread so nest I/O does not use listen.
          */
-        reg_ret = vfs_backend_ipc_register(VFS_BACKEND_PORT_FAT32,
-                                           VFS_BACKEND_FSTYPE_VFAT,
-                                           VFS_BACKEND_CAP_READ_SOURCE, 0);
+        reg_ret = vfs_backend_ipc_register(
+                f->fat_listen,
+                VFS_BACKEND_FSTYPE_VFAT,
+                VFS_BACKEND_CAP_READ_SOURCE | VFS_BACKEND_CAP_WRITE_SOURCE,
+                0,
+                f->fsm.data_thr);
         if (reg_ret < 0) {
                 pr_error("[VFS/fat32] register failed: %lld\n",
                          (long long)reg_ret);
-                vfs_fat32_boot_ready_flag = true;
-                return;
+                f->boot_ready_flag = true;
+                f->data_exited = true;
+                return NULL;
         }
 
         /*
@@ -671,7 +1026,7 @@ static void vfs_fat32_data_entry(void)
          * ping blk from this data thread — poll serving flag + schedule.
          */
         spins = 0;
-        while (!vfs_blkdev_serving()) {
+        while (!vfs_blkdev_serving_dev(f->idx)) {
                 if (++spins > 10000000u) {
                         pr_error("[VFS/fat32] wait blk serving timed out\n");
                         break;
@@ -679,65 +1034,276 @@ static void vfs_fat32_data_entry(void)
                 schedule(percpu(core_tm));
         }
 
-        vfs_fat32_boot_ready_flag = true;
+        /* Pre-loop BIND: blocking RPC is allowed before the inbox loop. */
+        f->blk_data_thr = ipc_fsm_bind_named(f->blk_listen, &f->blk_service_id);
+        if (!f->blk_data_thr || !f->blk_service_id) {
+                pr_error("[VFS/fat32] BIND blk data thread failed\n");
+                f->boot_ready_flag = true;
+                f->data_exited = true;
+                return NULL;
+        }
 
-        pr_info("[VFS/fat32] FSM data ready\n");
-        ipc_fsm_data_loop(&vfs_fat32_fsm, fat_dispatch, NULL, fat_idle);
+        f->boot_ready_flag = true;
+
+        pr_info("[VFS/fat32] FSM data ready vd%u listen=%s\n",
+                f->idx,
+                f->fat_listen);
+        ipc_fsm_data_loop(&f->fsm, fat_dispatch, f, fat_idle);
+
+        while (f->jobs) {
+                vfs_fat32_job_t *j = f->jobs;
+
+                f->jobs = j->next;
+                j->next = NULL;
+                vfs_fat32_job_free(j);
+        }
+        f->send_owner = NULL;
+        f->io_job = NULL;
+
+        if (f->fs) {
+                fat32_rofs_close(f->fs);
+                f->fs = NULL;
+        }
+        if (f->blk_data_thr) {
+                ref_put(&f->blk_data_thr->refcount, free_thread_ref);
+                f->blk_data_thr = NULL;
+        }
+        f->data_exited = true;
+        return NULL;
 }
 
-static void vfs_fat32_control_entry(void)
+static void *vfs_fat32_control_entry(void *arg)
 {
+        vfs_fat32_inst_t *f = arg;
         error_t err;
 
-        err = gen_thread_from_func(&vfs_fat32_data_ptr,
-                                   (kthread_func)vfs_fat32_data_entry,
+        if (!f)
+                return NULL;
+
+        f->control_ptr = get_cpu_current_thread();
+        err = gen_thread_from_func(&f->data_ptr,
+                                   vfs_fat32_data_entry,
                                    "vfs_fat32_data",
                                    percpu(core_tm),
-                                   NULL);
+                                   f);
         if (err != REND_SUCCESS) {
                 pr_error("[VFS/fat32] spawn data failed: %d\n", (int)err);
-                return;
+                f->data_exited = true;
+                f->boot_io_done_flag = true;
+                f->boot_ready_flag = true;
+                if (global_port_table)
+                        (void)unregister_named_port(global_port_table,
+                                                    f->fat_listen);
+                f->control_exited = true;
+                return NULL;
         }
-        vfs_fat32_fsm.data_thr = vfs_fat32_data_ptr;
-        ipc_fsm_control_forward_loop(VFS_BACKEND_PORT_FAT32, &vfs_fat32_fsm);
+        f->fsm.data_thr = f->data_ptr;
+        ipc_fsm_control_forward_loop(f->fat_listen, &f->fsm);
+        f->control_exited = true;
+        return NULL;
 }
 
-static void vfs_backend_fat32_init(void)
+static bool vfs_fat32_threads_exited(const vfs_fat32_inst_t *f)
 {
+        return f && f->data_exited && f->control_exited;
+}
+
+/* Drop thread refs after a completed stop. Listen must already be unregistered. */
+static void vfs_fat32_reap_stopped(vfs_fat32_inst_t *f)
+{
+        if (!f)
+                return;
+        (void)vfs_backend_unregister(f->fat_listen);
+        if (f->data_ptr) {
+                ref_put(&f->data_ptr->refcount, free_thread_ref);
+                f->data_ptr = NULL;
+        }
+        if (f->control_ptr) {
+                ref_put(&f->control_ptr->refcount, free_thread_ref);
+                f->control_ptr = NULL;
+        }
+        f->server_done = false;
+        f->fsm.data_thr = NULL;
+}
+
+void vfs_fat32_ensure_started_dev(u32 dev)
+{
+        vfs_fat32_inst_t *f;
         Named_Message_Port_t *port;
+        Task_Manager *tm;
+        const char *fat_listen;
+        const char *blk_listen;
         error_t err;
+        unsigned spins = 0;
 
-        if (!global_port_table)
+        if (dev >= VFS_DISK_MAX) {
                 return;
-        if (!linux_init_vfs_service_once(&vfs_fat32_server_done))
+        }
+        f = &g_fat[dev];
+        if (f->server_done && f->boot_ready_flag) {
                 return;
+        }
+        if (!global_port_table) {
+                return;
+        }
+        if (atomic64_cas(&f->start_lock, 0, 1) != 0) {
+                while (!f->server_done && f->start_lock
+                       && ++spins < 10000000u) {
+                        schedule(percpu(core_tm));
+                }
+                return;
+        }
+        if (f->server_done && f->boot_ready_flag) {
+                f->start_lock = 0;
+                return;
+        }
+        if (f->server_done && !f->boot_ready_flag) {
+                /* Stop in progress: wait, reap, then restart. */
+                spins = 0;
+                while (!vfs_fat32_threads_exited(f) && ++spins < 10000000u) {
+                        schedule(percpu(core_tm));
+                }
+                if (!vfs_fat32_threads_exited(f)) {
+                        pr_error("[VFS/fat32] vd%u still stopping\n", dev);
+                        f->start_lock = 0;
+                        return;
+                }
+                vfs_fat32_reap_stopped(f);
+                f->start_lock = 1;
+        }
 
-        port = create_named_message_port(VFS_BACKEND_PORT_FAT32, NULL, NULL);
+        /* Previous stop must finish before the listen name can be reused. */
+        spins = 0;
+        while ((f->data_ptr || f->control_ptr)
+               && !vfs_fat32_threads_exited(f)
+               && ++spins < 10000000u) {
+                schedule(percpu(core_tm));
+        }
+        if ((f->data_ptr || f->control_ptr)
+            && !vfs_fat32_threads_exited(f)) {
+                pr_error("[VFS/fat32] previous vd%u stop still running\n",
+                         dev);
+                f->start_lock = 0;
+                return;
+        }
+        if (f->data_ptr || f->control_ptr)
+                vfs_fat32_reap_stopped(f);
+
+        fat_listen = vfs_disk_fat_listen(dev);
+        blk_listen = vfs_disk_blk_listen(dev);
+        if (!fat_listen || !blk_listen) {
+                f->start_lock = 0;
+                return;
+        }
+
+        memset(f, 0, sizeof(*f));
+        f->idx = dev;
+        f->start_lock = 1;
+        strncpy(f->fat_listen, fat_listen, sizeof(f->fat_listen) - 1);
+        strncpy(f->blk_listen, blk_listen, sizeof(f->blk_listen) - 1);
+
+        tm = task_manager_for_cpu(VFS_SERVICE_CPU_ID);
+        if (!tm) {
+                pr_error("[VFS/fat32] VFS CPU task manager missing\n");
+                goto start_fail;
+        }
+
+        port = create_named_message_port(f->fat_listen, NULL, NULL);
         if (!port) {
                 pr_error("[VFS/fat32] create port failed\n");
-                return;
+                goto start_fail;
         }
         err = register_named_port(global_port_table, port);
         if (err != REND_SUCCESS) {
                 named_message_port_put_owner_ref(port);
                 pr_error("[VFS/fat32] register port failed: %d\n", (int)err);
-                return;
+                goto start_fail;
         }
         named_message_port_put_owner_ref(port);
-        vfs_fat32_service_id = port->service_id;
-        ipc_fsm_server_init(&vfs_fat32_fsm, vfs_fat32_service_id);
+        f->service_id = port->service_id;
+        ipc_fsm_server_init(&f->fsm, f->service_id);
 
-        err = gen_thread_from_func(&vfs_fat32_control_ptr,
-                                   (kthread_func)vfs_fat32_control_entry,
+        err = gen_thread_from_func(&f->control_ptr,
+                                   vfs_fat32_control_entry,
                                    "vfs_fat32_ctrl",
-                                   percpu(core_tm),
-                                   NULL);
+                                   tm,
+                                   f);
         if (err != REND_SUCCESS) {
                 pr_error("[VFS/fat32] spawn control failed: %d\n", (int)err);
+                (void)unregister_named_port(global_port_table, f->fat_listen);
+                goto start_fail;
+        }
+
+        f->server_done = true;
+        return;
+
+start_fail:
+        f->boot_io_done_flag = true;
+        f->start_lock = 0;
+}
+
+void vfs_fat32_ensure_started(void)
+{
+        vfs_fat32_ensure_started_dev(0);
+}
+
+void vfs_fat32_wait_ready_dev(u32 dev)
+{
+        vfs_fat32_ensure_started_dev(dev);
+        if (dev >= VFS_DISK_MAX || !g_fat[dev].server_done)
+                return;
+        while (!vfs_fat32_boot_ready_dev(dev))
+                schedule(percpu(core_tm));
+}
+
+void vfs_fat32_stop_listen(const char *listen)
+{
+        u32 i;
+        vfs_fat32_inst_t *f = NULL;
+        unsigned spins = 0;
+
+        if (!listen || !listen[0]) {
+                return;
+        }
+        for (i = 0; i < VFS_DISK_MAX; i++) {
+                if (g_fat[i].server_done
+                    && strcmp_s(g_fat[i].fat_listen, listen, PORT_NAME_LEN_MAX)
+                               == 0) {
+                        f = &g_fat[i];
+                        break;
+                }
+        }
+        if (!f) {
                 return;
         }
 
-        linux_init_vfs_service_mark_done(&vfs_fat32_server_done);
+        f->fsm.stop = true;
+        f->boot_ready_flag = false;
+        f->start_lock = 0;
+        if (f->fsm.data_thr) {
+                (void)ipc_fsm_post_to_data(
+                        &f->fsm, FAT_MSG_FLUSH, "p", (void *)0);
+        }
+        if (global_port_table) {
+                (void)unregister_named_port(global_port_table, f->fat_listen);
+        }
+
+        while (!vfs_fat32_threads_exited(f) && ++spins < 10000000u) {
+                schedule(percpu(core_tm));
+        }
+        if (!vfs_fat32_threads_exited(f)) {
+                pr_error("[VFS/fat32] stop vd%u timed out\n", f->idx);
+                return;
+        }
+
+        vfs_fat32_reap_stopped(f);
+        f->start_lock = 0;
+        pr_info("[VFS/fat32] stopped vd%u\n", f->idx);
+}
+
+static void vfs_backend_fat32_init(void)
+{
+        /* Device (blk) comes up at DEFINE_INIT. FAT starts on first vfat mount. */
 }
 
 error_t vfs_fat32_ut_inject(u32 opcode, const char *fmt, ...)
@@ -745,10 +1311,10 @@ error_t vfs_fat32_ut_inject(u32 opcode, const char *fmt, ...)
         va_list ap;
         error_t e;
 
-        if (!fmt || !vfs_fat32_fsm.data_thr)
+        if (!fmt || !g_fat[0].fsm.data_thr)
                 return -E_IN_PARAM;
         va_start(ap, fmt);
-        e = ipc_fsm_post_to_data_va(&vfs_fat32_fsm, opcode, fmt, ap);
+        e = ipc_fsm_post_to_data_va(&g_fat[0].fsm, opcode, fmt, ap);
         va_end(ap);
         return e;
 }

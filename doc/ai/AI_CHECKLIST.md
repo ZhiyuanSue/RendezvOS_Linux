@@ -75,6 +75,7 @@ If any section is missing, review is incomplete.
 - [ ] **Symmetry**: Lookup acquires ref, remove drops ref, destroy/fini doesn't leak.
 - [ ] **Wrapper consistency**: If a wrapper holds a reference, constructor must acquire it before publishing; finalizer must release it.
 - [ ] **Last-ref ownership**: Owned resources are freed only on the last ref, or API must handle multiple teardowns safely.
+- [ ] **Ambiguous consume-on-fail APIs**: If a deliver/send primitive returns the same retryable error both when the caller still owns the object and when it has already dropped it, keep a spare ref across the call and classify pre-stage vs post-stage before putting. Do not retry a pointer the primitive may already have released.
 - [ ] **Structural isolation**: Before freeing an object, ensure it's detached from traversable structures.
 - [ ] **Recyclable slot ≠ new object**: When the same memory is reused (alloc→unclaim→alloc), do not treat `ref_init(1)` as admission. Use a separate USED/generation gate. If a single owner exclusively mutates the slot while USED, per-slot refcount may be unnecessary; still do not `kfree` the slot if the parent container owns the storage.
 
@@ -104,6 +105,7 @@ If any section is missing, review is incomplete.
 - [ ] **Context validity**: Teardown runs in the correct context (CPU, address space, synchronization).
 - [ ] **Defensive unlinking**: Before freeing, ensure objects are detached from traversable structures.
 - [ ] **Intent preservation**: Teardown intent is represented in monotonic flags, not overwritable status.
+- [ ] **Completion latch before follow-up wait**: If a successful step still needs another wait (write-back, flush), persist completion before parking. The wait-done path must not re-enter a finished cursor.
 
 **Key principle**: Teardown should be predictable, safe to call multiple times, and never leave dangling references.
 
@@ -689,7 +691,7 @@ When a new bug pattern appears during review/debug:
     / coop progress can wedge permanently.
   - Fix direction: same-AS `vfs_blkdev_read/write`; keep blkdev IPC leaf for
     VFS only. Still forbid FAT→virtio direct.
-  - Checklist: §0 + DECISIONS 2026-12-15 + `DISK_FAT32_PLAN` §0.
+  - Checklist: §0 + DECISIONS 2026-12-15 + `FAT32_FSM` §0.
 
 - 2026-12-15: **cas_lock / homemade busy across device wait — wrong layer:**
   - Symptom: after FAT→in-process `vfs_blkdev_*` + `cas_lock`, `run_all`
@@ -740,7 +742,18 @@ When a new bug pattern appears during review/debug:
   - Fix: boot open uses direct virtio; `vfs_fat32_boot_io_done` gates blk
     entering coop; keep `fat_cache`; set `boot_ready` only after blk port
     exists; serve path nest→blk only.
-  - Checklist: §2 + DISK_FAT32_PLAN (blk owns virtio after boot).
+  - Checklist: §2 + `BLKDEV_FSM` (blk owns virtio after boot).
+
+- 2026-12-19: **FSM data thread must not use a port; nest delivers to exchanged data thread:**
+  - Symptom: anon data port + non-blocking data loop cannot rendezvous with
+    `try_send`; extra waiter threads appear; hang at nest `WAIT_*_SEND`.
+  - Cause: treating a rendezvous port as the data-plane inbox.
+  - Fix: data thread has no port. BIND/register exchanges callee data
+    `Thread_Base *` with refcount. Nest `ipc_system_deliver_to` that thread.
+    Named listen stays discovery + public client entry. BIND only before the
+    data loop.
+  - Checklist: §3 (thread ref on nest_tx / backend table) +
+    `IPC_RPC_FRAMEWORK.md` FSM §3.
 
 - 2026-12-16: **FSM Server boot must not blocking-RPC from data thread:**
   - Symptom: after blk/fat/vfs FSM rewrite, qemu hangs after control forward /
@@ -837,3 +850,23 @@ When a new bug pattern appears during review/debug:
   - Fix: persist `fat32_step_t` on the job; resume `fat32_step_run`. Full inbound
     opcode UT lives in `servers/fat32/tests` and is linked only for `SERVER_UT=1`.
   - Checklist: §5 lifecycle of job cursor + DECISIONS 2026-12-18.
+
+- 2026-12-18: **FAT write job must latch `step_done` before dirty-window flush:**
+  - Symptom: `SERVER_UT` hung on FAT `CREATE` after earlier LOOKUP/READ PASS;
+    hang-timeout never fired because each nest WRITE completed and re-armed wait.
+  - Cause: stepper success left a dirty window; progress issued `BLK_MSG_WRITE`
+    without recording completion. `BLK_DONE` re-ran the finished `CREATE` cursor,
+    dirtied the window again, livelock.
+  - Fix: on stepper success, set `step_done` first, then flush window / FAT
+    copies. Nested parent LOOKUP reuses the job cursor; do not put a second
+    `fat32_step_t` on the 8KiB kstack.
+  - Checklist: §6 completion latch before follow-up wait.
+
+- 2026-12-19: **Kernel test clients must be recognized as kernel clients:**
+  - Symptom: `SERVER_UT` VFS path opcodes returned `EINVAL` and still counted as
+    PASS via `expect_handled`; a later exact-errno check exposed it.
+  - Cause: reply ports `vfs_cli_ut_*` matched neither numeric `vfs_cli_{pid}` nor
+    `vfs_cli_k_*`, so pid extraction failed before the opcode ran.
+  - Fix: treat `vfs_cli_ut_*` as a kernel client (pid 0). Do not use
+    `expect_handled(EINVAL)` as proof that a path opcode executed.
+  - Checklist: §7 API identity of caller + Pattern Log.

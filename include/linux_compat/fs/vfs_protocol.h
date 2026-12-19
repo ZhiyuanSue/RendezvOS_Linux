@@ -73,11 +73,11 @@
 #define VFS_KMSG_FMT_CHDIR            "s"
 #define VFS_KMSG_FMT_VALIDATE_DIR     "s"
 #define VFS_KMSG_FMT_HANDLE_RETAIN    "i"
-#define VFS_KMSG_FMT_MOUNT            "ssu"
+#define VFS_KMSG_FMT_MOUNT            "sssu"
 #define VFS_KMSG_FMT_UMOUNT           "su"
 #define VFS_KMSG_FMT_RENAMEAT         "ssu"
 #define VFS_KMSG_FMT_LINKAT           "ssu"
-#define VFS_KMSG_FMT_BACKEND_REGISTER "ssuu"
+#define VFS_KMSG_FMT_BACKEND_REGISTER "ssuup"
 #define VFS_KMSG_FMT_READLINKAT       "spu"
 #define VFS_KMSG_FMT_FACCESSAT        "suu"
 

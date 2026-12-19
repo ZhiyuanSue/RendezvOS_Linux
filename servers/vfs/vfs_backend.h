@@ -3,6 +3,7 @@
 
 #include <common/stdbool.h>
 #include <common/types.h>
+#include <rendezvos/task/thread.h>
 
 #include "vfs_backend_ops.h"
 
@@ -16,8 +17,10 @@
 
 #define VFS_BACKEND_PORT_CPIO   "vfs_cpio_backend_port"
 #define VFS_BACKEND_PORT_RAMFS  "vfs_ramfs_backend_port"
-#define VFS_BACKEND_PORT_BLKDEV "vfs_blkdev_port"
-#define VFS_BACKEND_PORT_FAT32  "vfs_fat32_port"
+/* Per-device listens: blk_vdN_listen / fat_vdN_listen (PORT_NAMING §4b). */
+#define VFS_DISK_MAX            2u
+#define VFS_BACKEND_PORT_BLKDEV "blk_vd0_listen"
+#define VFS_BACKEND_PORT_FAT32  "fat_vd0_listen"
 
 #define VFS_BACKEND_REGISTRY_SOFT_MAX 32u
 #define VFS_BACKEND_FSTYPE_MAX        16u
@@ -30,7 +33,7 @@
 #define VFS_BACKEND_FSTYPE_BLKDEV "blkdev"
 #define VFS_BACKEND_FSTYPE_VFAT   "vfat"
 
-/* Registration flags (separate from I/O capability bits). */
+/* Registration flags kept for wire compatibility; routing uses the mount table. */
 #define VFS_BACKEND_REG_ROOT    (1u << 0)
 #define VFS_BACKEND_REG_OVERLAY (1u << 1)
 
@@ -81,18 +84,34 @@ typedef i64 (*vfs_backend_service_fn)(vfs_backend_req_t *req);
  * Returns 0 or negative Linux errno.
  */
 i64 vfs_backend_register(const char *port_name, const char *fstype, u32 caps,
-                         u32 reg_flags);
+                         u32 reg_flags, Thread_Base *data_thr);
+i64 vfs_backend_unregister(const char *port_name);
 
 u32 vfs_backend_caps_for_port(const char *port_name);
 
+/* FSM callee data thread, or NULL for named-listen leaves. */
+Thread_Base *vfs_backend_data_thr(const char *port_name);
+
+/* Named listen service_id for nest kmsg.hdr.module; 0 if unknown. */
+u32 vfs_backend_service_id(const char *port_name);
+
 const char *vfs_backend_port_for_fstype(const char *fstype);
 
-const char *vfs_backend_root_port(void);
+/*
+ * Select a backend instance for mount(source, fstype).
+ * Nodev fstypes ignore source. vfat requires a known device name.
+ */
+const char *vfs_backend_port_for_mount(const char *source, const char *fstype);
+
+/* source → disk index; <0 if unknown. vd0 aliases keep test_mount working. */
+int vfs_disk_index_from_source(const char *source);
+const char *vfs_disk_blk_listen(u32 idx);
+const char *vfs_disk_fat_listen(u32 idx);
 
 const char *vfs_backend_overlay_port(void);
 
 /*
- * Resolve backend port for metadata writes: longest-prefix mount, else overlay.
+ * Resolve backend port for metadata writes: writable covering mount, else overlay.
  */
 const char *vfs_backend_port_for_path(const char *path);
 
@@ -107,6 +126,7 @@ void vfs_backend_mark_online(u32 reg_flags);
  * FAT polls this with schedule — never blocking IPC ping from data thread.
  */
 bool vfs_blkdev_serving(void);
+bool vfs_blkdev_serving_dev(u32 dev);
 
 i64 vfs_backend_dispatch(vfs_backend_req_t *req);
 
