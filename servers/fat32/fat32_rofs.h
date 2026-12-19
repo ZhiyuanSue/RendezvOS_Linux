@@ -46,16 +46,26 @@ bool vfs_fat32_boot_ready_dev(u32 dev);
  * Start the FAT instance for @p dev if it is not running.
  * Mount paths call this; DEFINE_INIT does not BIND blk.
  */
-void vfs_fat32_ensure_started(void);
 void vfs_fat32_ensure_started_dev(u32 dev);
-/** Start @p dev if needed and wait until boot_ready. Boot / mount / UT. */
-void vfs_fat32_wait_ready_dev(u32 dev);
+/**
+ * Start @p dev if needed and wait until boot_ready. Boot / mount / UT.
+ * Returns REND_SUCCESS, or -LINUX_ENODEV / -LINUX_EIO if the instance
+ * cannot come up (bounded wait — never spins forever).
+ */
+error_t vfs_fat32_wait_ready_dev(u32 dev);
 
 /**
  * Last vfat umount of this listen: stop the unused FAT instance.
  * No-op if the instance is still referenced or not running.
  */
 void vfs_fat32_stop_listen(const char *listen);
+
+/**
+ * Queue the stop for a reaper kthread and return immediately — call this
+ * from a server data thread (FSM rule: no blocking waits there).
+ * Marks the instance not-serving now so remounts fail bounded meanwhile.
+ */
+error_t vfs_fat32_stop_listen_async(const char *listen);
 
 /**
  * Set after FAT boot finishes direct virtio I/O (open/FAT mirror).

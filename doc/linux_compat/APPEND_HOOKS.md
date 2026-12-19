@@ -1,7 +1,7 @@
 # Append 生命周期 Hook（Linux 兼容层）
 
 > **Canonical**：Linux 线程扩展区如何挂到 core、何时调 hook。  
-> **Core 侧说明**：[`core/docs/task-thread.md`](../../core/docs/task-thread.md)  
+> **Core 侧说明**：[`core/docs/v0.1/full/03-任务与调度/`](../../core/docs/v0.1/full/03-任务与调度/)  
 > **数据结构**：[`DATA_MODEL.md`](DATA_MODEL.md) · [`include/linux_compat/proc_compat.h`](../../include/linux_compat/proc_compat.h)
 
 ---

@@ -1,6 +1,6 @@
 # Thread + VSpace：compat 对 core 的契约
 
-**权威 core 侧：** [`core/docs/task-thread.md`](../../../core/docs/task-thread.md) § VSpace ownership · [`core/docs/USING_CORE.md`](../../../core/docs/USING_CORE.md) §3.0 · [`memory.md`](../../../core/docs/memory.md) §0.8
+**权威 core 侧：** [`03-02-VSpace所有权与调度切换.md`](../../../core/docs/v0.1/full/03-任务与调度/03-02-VSpace所有权与调度切换.md) · [`03-00-线程与Task_Manager.md`](../../../core/docs/v0.1/full/03-任务与调度/03-00-线程与Task_Manager.md) · [`04-01-Port与消息模型.md`](../../../core/docs/v0.1/full/04-IPC/04-01-Port与消息模型.md)（旧 `core/docs/task-thread.md` / `USING_CORE.md` / `memory.md` 路径已废止）
 
 **头文件（无 shim）：**
 

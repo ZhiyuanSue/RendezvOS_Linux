@@ -36,6 +36,13 @@
 /* Registration flags kept for wire compatibility; routing uses the mount table. */
 #define VFS_BACKEND_REG_ROOT    (1u << 0)
 #define VFS_BACKEND_REG_OVERLAY (1u << 1)
+/*
+ * With BACKEND_REGISTER, drop the entry and release its cached data-thread
+ * ref. The registry belongs to the VFS data thread: any other context
+ * (fat32 reaper / start path) must request removal via this RPC, never
+ * call vfs_backend_unregister() directly.
+ */
+#define VFS_BACKEND_REG_UNREGISTER (1u << 2)
 
 typedef enum vfs_backend_op {
         VFS_BACKEND_OP_LOOKUP = 0,

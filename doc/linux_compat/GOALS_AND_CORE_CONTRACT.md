@@ -1,7 +1,7 @@
 # Linux 兼容层：目标、边界与 core 契约
 
 **受众：** 维护者规划与审查（非 syscall 实现手册）。  
-**机制细节：** core 调用顺序见 [`core/docs/USING_CORE.md`](../../core/docs/USING_CORE.md)；虚存策略见 [`MM_AND_COW.md`](MM_AND_COW.md)；syscall 清单见 [`SYSCALLS.md`](SYSCALLS.md)。
+**机制细节：** core 调用顺序见 [`core/docs/v0.1/full/README.md`](../../core/docs/v0.1/full/README.md)（主题索引）；虚存策略见 [`MM_AND_COW.md`](MM_AND_COW.md)；syscall 清单见 [`SYSCALLS.md`](SYSCALLS.md)。
 
 ---
 
@@ -16,7 +16,7 @@
 | **M3** | 动态链接 libc、pthread、futex 类 | compat + **少量 core 原语（见 §5）** |
 | **M4** | SMP 下多线程同地址空间、压力测例 | compat 生命周期政策 + **core TLB/quiesce** |
 
-**不追求：** 在 core 内复刻 Linux（无独立 VMA 子系统、无完整 swap）。**不实现 `cancel_ipc`**；可取消的 IPC 等待用专用 port + `ipc_try_send_msg` 协议消息（见 `core/docs/ipc.md`）。
+**不追求：** 在 core 内复刻 Linux（无独立 VMA 子系统、无完整 swap）。**不实现 `cancel_ipc`**；可取消的 IPC 等待用专用 port + `ipc_try_send_msg` 协议消息（见 `core/docs/v0.1/full/04-IPC/`）。
 
 **syscall 数量** 是结果，不是目标；**语义闭环 + 测例** 才是目标（见 [`USER_TESTS.md`](USER_TESTS.md)）。
 
@@ -131,7 +131,7 @@ compat **假定** core 已提供下列机制；**不要求** core 理解 Linux�
 
 **compat 当前不依赖、core 不提供：**
 
-- `cancel_ipc`（用 `ipc_try_send_msg` + 协议消息替代，见 `core/docs/ipc.md`）
+- `cancel_ipc`（用 `ipc_try_send_msg` + 协议消息替代，见 `core/docs/v0.1/full/04-IPC/`）
 - 独立 VMA 子系统（radix 为虚存真源）
 - VFS、fd、pipe、socket（在 servers/compat）
 - swap、异步 log  

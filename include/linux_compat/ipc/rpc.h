@@ -39,7 +39,8 @@
  * Transitional APIs (no per-message OS worker pool):
  *   ipc_server_coop_loop      — one-way listen
  *   ipc_rpc_coop_server_loop  — request–reply, single listen thread (leaf)
- *   ipc_rpc_cd_*              — request–reply, control listen + data inbox
+ *
+ * Control+data request–reply servers use the FSM runtime: fsm_server.h.
  *
  * Nested (FSM): request = `ipc_system_deliver_to` callee **data thread**
  * (`ipc_rpc_nest_tx_start_thr`) after BIND/register; named listen try_send
@@ -110,19 +111,11 @@ i64 ipc_rpc_call_va_uninterruptible(Named_Message_Port_t* server_port,
                                     u32 resp_opcode, const char* resp_fmt,
                                     va_list ap);
 
-/* Convenience: response opcode 0, format "q". */
-i64 ipc_rpc_call(Named_Message_Port_t* server_port,
-                 Named_Message_Port_t* reply_port, u32 req_opcode,
-                 const char* req_fmt, ...);
-
+/* Named-port lookup + ipc_rpc_call_va; -ENOSYS if the listen is absent. */
 i64 ipc_rpc_call_named_va(const char* server_port_name,
                           Named_Message_Port_t* reply_port, u32 req_opcode,
                           const char* req_fmt, u32 resp_opcode,
                           const char* resp_fmt, va_list ap);
-
-i64 ipc_rpc_call_named(const char* server_port_name,
-                       Named_Message_Port_t* reply_port, u32 req_opcode,
-                       const char* req_fmt, ...);
 
 i64 ipc_rpc_call_named_uninterruptible(const char* server_port_name,
                                        Named_Message_Port_t* reply_port,
@@ -284,19 +277,5 @@ void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
                               ipc_rpc_coop_queue_t* q,
                               ipc_server_poll_fn_t poll_extra,
                               void* poll_extra_ctx);
-
-/*
- * Control + data: control blocking-recvs listen and
- * ipc_system_deliver_to(data); data runs the same engine on its inbox only
- * (schedule when empty). Caller typically: control thread gen_thread(data) then
- * cd_control_loop.
- */
-void ipc_rpc_cd_data_loop(u32 service_id, u32 resp_opcode, const char* resp_fmt,
-                          ipc_rpc_coop_handler_t handler,
-                          ipc_rpc_coop_queue_t* q,
-                          ipc_server_poll_fn_t poll_extra, void* poll_extra_ctx,
-                          Thread_Base** data_thread_slot);
-void ipc_rpc_cd_control_loop(const char* listen_port_name,
-                             Thread_Base** data_thread_slot);
 
 #endif /* _LINUX_COMPAT_IPC_RPC_H_ */

@@ -37,7 +37,7 @@ error_t linux_vfs_root_ensure_init(void)
 
 void linux_vfs_wait_backends_ready(void)
 {
-        while (per_cpu(CPU_STATE, VFS_SERVICE_CPU_ID) != cpu_enable) {
+        while (!cpu_is_online(VFS_SERVICE_CPU_ID)) {
                 schedule(percpu(core_tm));
         }
 
@@ -113,7 +113,10 @@ void linux_vfs_try_mount_disk(void)
         }
 
         /* Mount establishes the FAT instance; boot may block until it serves. */
-        vfs_fat32_wait_ready_dev(0);
+        if (vfs_fat32_wait_ready_dev(0) != REND_SUCCESS) {
+                pr_error("[VFS] boot vd0 not ready, skip /disk\n");
+                return;
+        }
 
         ret = linux_vfs_kern_mount("vd0", "/disk", VFS_BACKEND_FSTYPE_VFAT, 0,
                                    "mnt_disk");
@@ -125,7 +128,10 @@ void linux_vfs_try_mount_disk(void)
         }
 
         if (virtio_blk_count() > 1) {
-                vfs_fat32_wait_ready_dev(1);
+                if (vfs_fat32_wait_ready_dev(1) != REND_SUCCESS) {
+                        pr_error("[VFS] boot vd1 not ready, skip /disk2\n");
+                        return;
+                }
                 ret = linux_vfs_kern_mount("vd1",
                                            "/disk2",
                                            VFS_BACKEND_FSTYPE_VFAT,

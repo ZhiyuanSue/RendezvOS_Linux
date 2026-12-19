@@ -165,7 +165,7 @@
 
 **删除（迁入完成后）：**
 
-- 数据面依赖 `ipc_rpc_cd_data_loop` / `ipc_rpc_coop_server_loop`  
+- 数据面依赖 `ipc_rpc_coop_server_loop`  
 - 业务路径上的 `ipc_rpc_coop_job_t` / `ipc_rpc_coop_nested_call`（改 `ipc_rpc_nest_tx_*`）  
 - 仅服务于旧 coop 的适配层与重复命名（`vfs_coop_*` 对外符号收敛为 `vfs_fsm_*`）  
 

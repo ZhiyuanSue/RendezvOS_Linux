@@ -20,17 +20,11 @@
 /* Linux mremap flags subset */
 #define LINUX_MREMAP_MAYMOVE 0x1
 
-static bool linux_user_va_range_ok(u64 addr, u64 len)
-{
-        if (len == 0)
-                return addr < KERNEL_VIRT_OFFSET;
-        if (addr >= KERNEL_VIRT_OFFSET)
-                return false;
-        if (addr + len < addr || addr + len > KERNEL_VIRT_OFFSET)
-                return false;
-        return true;
-}
-
+/*
+ * `linux_mm_user_range_ok` keeps kernel VAs out of the accessors; mapping is
+ * proven separately below, because mremap must reject a partially-unmapped
+ * old range up front instead of copying a prefix and failing mid-way.
+ */
 static bool linux_mm_range_mapped(VSpace* vs, u64 addr, u64 len_bytes)
 {
         if (!vs || len_bytes == 0)
@@ -73,7 +67,7 @@ i64 sys_mremap(u64 old_address, u64 old_size, u64 new_size, u64 flags,
         u64 old_size_aligned = ROUND_UP(old_size, PAGE_SIZE);
         u64 new_size_aligned = ROUND_UP(new_size, PAGE_SIZE);
 
-        if (!linux_user_va_range_ok(old_address, old_size_aligned))
+        if (!linux_mm_user_range_ok(old_address, old_size_aligned))
                 return -LINUX_EINVAL;
 
         linux_proc_resource_t* tcb = linux_current_proc();

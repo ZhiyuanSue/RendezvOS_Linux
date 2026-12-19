@@ -63,7 +63,7 @@ Today, many paths are **one-way** (e.g. clean server reaps a thread; no reply `M
 - **Cache token** (`name_index_token_t`, alias of `name_index_token_t`): compact, but `port_table_resolve_token` still needs the **name** for validation today — so a token-only wire format would require API or table changes.
 - **Opaque `Message_Port_t*` in TLV**: forbidden as a stable wire type across address spaces / reboots; names or tokens are safer.
 
-**Complexity note:** reply correlation (request id), back-pressure, cancellation, and “which thread holds the reply port” need explicit rules; this doc only fixes the **payload envelope** and the **`t`** hook. Implement reply flows incrementally when you add a concrete opcode that needs them.
+**Complexity note:** back-pressure and cancellation are still open; reply correlation and ownership are **not** — see **Message ownership** below.
 
 ## Payload rules
 
@@ -76,6 +76,57 @@ Today, many paths are **one-way** (e.g. clean server reaps a thread; no reply `M
 - `ipc_serial_encode_alloc` / `ipc_serial_encode_va` still allocate a standalone encoded buffer for callers that only need bytes (e.g. tests).
 - The `kmsg` buffer is owned by `Msg_Data_t` and freed via `free_msgdata_ref_default` when the message refcount drops to zero.
 
+## Message ownership — 引用接力
+
+**A message is a ref, not a buffer.** Whoever holds the last `refcount` on the
+`Message_t` owes exactly one of two things: hand the ref to a named consumer, or
+`ref_put` it. Everything below is a corollary. Getting it wrong has only two
+outcomes — **leak** (ref never dropped) or **UAF** (ref put twice, freeing a
+message that is still sitting in someone's queue). Do not "fix" a suspected leak
+by adding a `ref_put` at a site you cannot prove is the owner.
+
+**Points where ownership moves** (all from `linux_layer/ipc/rpc.c`):
+
+| Transition | Who owns the ref afterwards | Rule |
+|---|---|---|
+| `create_message_with_msg(msg_data)` | message holds its own ref; the `Msg_Data_t` creator ref is still yours | drop the creator ref **immediately** — `ref_put(&msg_data->refcount, …)` (`:424`, `:630`) |
+| `enqueue_msg_for_send(msg)` **fails** | still yours | caller puts it (`:431`, `:1187`) — nothing took it |
+| `enqueue_msg_for_send(msg)` **succeeds** | yours, parked on *this thread's* send slot | not sent yet; the send below is what transfers it |
+| `named_port_send_msg(port)` **succeeds** | **not yours any more** | the msg travelled via the thread send slot; `port` was the only argument (`:435`, `:655`). Never put after a successful send |
+| `dequeue_recv_msg()` returns non-NULL | yours | **every** branch out of that loop must put it — interrupt / port-closed / stale-opcode / decode-fail / success (`:469`, `:475`, `:484`, `:494`, `:500`) |
+| anything left in the recv queue when you give up | yours | drain it: `ipc_rpc_drain_recv_queue()` (`:172`) |
+| `ipc_rpc_deliver_owned(receiver, msg, …)` | **SUCCESS consumes** the caller's ref; **any failure leaves it with the caller** | contract in [`include/linux_compat/ipc/rpc.h`](../../include/linux_compat/ipc/rpc.h) §`ipc_rpc_deliver_owned`; it exists precisely because core's `deliver_to` drops an *extra* ref only post-stage |
+
+**Pick the ref-release function by object type, not by which one you remember:**
+
+- `Named_Message_Port_t*` (from `register_named_port` / `thread_lookup_port`) → `free_named_message_port_ref` (`core/include/rendezvos/ipc/named_port.h:221`).
+- anonymous `Message_Port_t*` (from `create_message_port`) → `free_message_port_ref` (`core/include/rendezvos/ipc/port.h:219`).
+- `named_port.h:45-47` forbids the second on a named object: the anon port is
+  *embedded*, not a standalone heap object, so releasing it as one corrupts the
+  allocator. Both functions are real — applying the wrong one is the bug.
+
+**`thread_lookup_port(name)` returns an owning ref** (`core/include/rendezvos/task/thread.h:421-427`;
+the warning comment sits at `core/kernel/task/thread.c:539`). Every lookup needs a
+matching put, including on the paths that return early. `ipc_rpc_send_reply` is the
+reference shape: lookup (`:618`) → build → send → put (`:656`). A lookup miss is
+**treated as handled** (`:619-621`) — the client tore its port down, and retrying
+has no target.
+
+**A reply port crosses the wire as a name string** (TLV `'t'`), so ownership never
+transfers with it; whoever resolves it owns the resulting ref and must release it in
+the same scope. Nest tokens (`@n<cookie>`, built at `rpc.c:973-980`) are **not** port
+names — replies to a token must go through `ipc_rpc_reply_to_caller` (`:983`), which
+recognises the token and transfers to the peer. Sending a token to
+`ipc_rpc_send_reply` makes the lookup miss, which the "client gone" branch reports as
+success — the reply is silently dropped and the real nest waiter wedges
+(consequence spelled out at `rpc.c:1133-1138`).
+
+**Bare pointers in a payload never transfer ownership.** The receiver must
+`ref_get_not_zero` before it keeps one; the sender then puts its own ref as usual.
+That is why the FSM BIND reply carries a `Thread_Base*` and still ref_puts it
+(`linux_layer/ipc/fsm_server.c:107` — "Pointer in the reply is not a lasting ref;
+caller ref_gets."; sender's get at `:72`, caller's get at `:279`).
+
 ## Call-site façade (clean server)
 
 Authoritative protocol: [`doc/linux_compat/protocols/EXIT_CLEAN.md`](../linux_compat/protocols/EXIT_CLEAN.md).
@@ -85,7 +136,7 @@ Authoritative protocol: [`doc/linux_compat/protocols/EXIT_CLEAN.md`](../linux_co
 - `wait4` / init reaper: decode **`proc*`**; **`linux_proc_reap`** = fini + ref_put (zombie shell; no RPC).
 - `pending_exits` / init reap queue store **`proc*`** for later consume (no extra ref_get).
 - clean_server: shared `clean_listen`, one `ipc_server_coop_loop` thread per CPU (one-way shape); EXIT_NOTIFY is try_deliver + park (no one-shot thread).
-- VFS: `ipc_rpc_cd_*` (control + data); leaf backends: `ipc_rpc_coop_server_loop`.
+- VFS / blk / fat: FSM runtime `ipc_fsm_*` (control + data); leaf backends (cpio/ramfs): `ipc_rpc_coop_server_loop`.
 
 ## Init and layering
 

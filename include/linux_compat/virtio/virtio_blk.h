@@ -44,13 +44,22 @@ error_t virtio_blk_write_sectors_dev(u32 dev, u64 sector, const void *buf,
                                      u32 nsectors);
 
 /**
- * Async: allocate DMA header, virtqueue_add + kick. @p cookie_out is opaque
- * until virtio_blk_finish. Only one in-flight request is supported.
+ * Async: allocate DMA header + virtqueue_add. Does NOT kick. @p cookie_out is
+ * opaque until virtio_blk_finish. Only one in-flight request per device: a
+ * second submit before the try_complete that harvests the first returns
+ * -E_RENDEZVOS.
+ *
+ * Ordering contract (IRQ mode): submit → publish your "waiting for IRQ"
+ * state → virtio_blk_kick_dev(). Kicking before the state is published lets
+ * the completion interrupt race ahead and get dropped.
  */
 error_t virtio_blk_submit(u32 type, u64 sector, void *buf, u32 nsectors,
                           void **cookie_out);
 error_t virtio_blk_submit_dev(u32 dev, u32 type, u64 sector, void *buf,
                               u32 nsectors, void **cookie_out);
+
+/** Notify the device after submit + state publish (see ordering contract). */
+void virtio_blk_kick_dev(u32 dev);
 
 /** Non-blocking harvest. -E_REND_AGAIN if used ring empty. */
 error_t virtio_blk_try_complete(void **cookie_out, u32 *len_out);

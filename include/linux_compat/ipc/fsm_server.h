@@ -81,7 +81,4 @@ error_t ipc_fsm_post_to_data(ipc_fsm_server_t *srv, u32 opcode, const char *fmt,
 error_t ipc_fsm_post_to_data_va(ipc_fsm_server_t *srv, u32 opcode,
                                 const char *fmt, va_list ap);
 
-/* Deliver an already-built Message_t to data (ownership transferred on OK). */
-error_t ipc_fsm_deliver_msg_to_data(ipc_fsm_server_t *srv, Message_t *msg);
-
 #endif /* _LINUX_COMPAT_IPC_FSM_SERVER_H_ */

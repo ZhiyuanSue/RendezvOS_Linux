@@ -24,6 +24,19 @@ i64 vfs_page_cache_try_read_inode(const vfs_inode_t *ino, u64 offset, void *buf,
 i64 vfs_page_cache_write_inode(const vfs_inode_t *ino, u64 offset,
                                const void *buf, u64 len);
 
+/*
+ * S2 fill-on-reply (IO_PERF_PLAN): insert bytes that a backend READ already
+ * delivered into the cache. Only pages fully covered by [offset, offset+len)
+ * are stored (the page spanning EOF may be zero-padded to the file size —
+ * those bytes are never served). A partially fetched page is skipped: it
+ * would cache zeros for bytes we never read.
+ * Pure CPU + kalloc, best-effort (silently no-ops on cap overflow, mapped
+ * backend which self-fills, stale entry size, or OOM). Safe from the VFS
+ * data dispatch — no waits (unlike read_inode → ensure → fill).
+ */
+void vfs_page_cache_fill_inode(const vfs_inode_t *ino, u64 offset,
+                               const void *buf, u64 len);
+
 i64 vfs_page_cache_clone_inode(const vfs_inode_t *ino,
                                struct page_slice **out_slice);
 

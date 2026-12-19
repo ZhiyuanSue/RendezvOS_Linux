@@ -113,6 +113,10 @@ i64 vfs_backend_register(const char *port_name, const char *fstype, u32 caps,
                 return -LINUX_EINVAL;
         }
 
+        if ((reg_flags & VFS_BACKEND_REG_UNREGISTER) != 0) {
+                return vfs_backend_unregister(port_name);
+        }
+
         entry = vfs_backend_find_port(port_name);
         if (!entry) {
                 entry = vfs_backend_alloc_slot();

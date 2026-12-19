@@ -164,6 +164,18 @@ void ipc_fsm_control_forward_loop(const char *listen_name,
                         if (e == REND_SUCCESS)
                                 break;
                         if (e == -E_REND_AGAIN) {
+                                /*
+                                 * Honor stop even mid-forward: a wedged data
+                                 * thread must not pin the control thread here
+                                 * past shutdown (msg is ours; drop it).
+                                 */
+                                if (srv->stop) {
+                                        ref_put(&msg->ms_queue_node.refcount,
+                                                free_message_ref);
+                                        ref_put(&port->refcount,
+                                                free_named_message_port_ref);
+                                        return;
+                                }
                                 schedule(percpu(core_tm));
                                 continue;
                         }
@@ -278,13 +290,6 @@ out:
         if (data_thr && service_id_out)
                 *service_id_out = sid;
         return data_thr;
-}
-
-error_t ipc_fsm_deliver_msg_to_data(ipc_fsm_server_t *srv, Message_t *msg)
-{
-        if (!srv || !srv->data_thr || !msg)
-                return -E_IN_PARAM;
-        return ipc_rpc_deliver_owned(srv->data_thr, msg, true);
 }
 
 error_t ipc_fsm_post_to_data_va(ipc_fsm_server_t *srv, u32 opcode,

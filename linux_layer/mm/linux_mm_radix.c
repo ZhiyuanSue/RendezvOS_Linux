@@ -251,6 +251,20 @@ error_t linux_mm_reinstall_user_pte(VSpace* vs, vaddr page_va)
         return err;
 }
 
+bool linux_mm_user_range_ok(u64 user_va, size_t len)
+{
+        if (user_va >= KERNEL_VIRT_OFFSET) {
+                return false;
+        }
+        if (len == 0) {
+                return true;
+        }
+        if (user_va + len < user_va || user_va + len > KERNEL_VIRT_OFFSET) {
+                return false;
+        }
+        return true;
+}
+
 error_t linux_mm_store_to_user(VSpace* vs, u64 user_va, const void* src,
                                size_t len)
 {

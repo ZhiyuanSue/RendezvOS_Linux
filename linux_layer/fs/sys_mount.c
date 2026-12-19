@@ -61,7 +61,10 @@ i64 sys_mount(u64 user_source, u64 user_target, u64 user_fstype, u64 flags,
                 if (idx < 0) {
                         return -LINUX_ENODEV;
                 }
-                vfs_fat32_wait_ready_dev((u32)idx);
+                e = vfs_fat32_wait_ready_dev((u32)idx);
+                if (e != REND_SUCCESS) {
+                        return -LINUX_EIO;
+                }
         }
 
         return vfs_ipc_request_response(KMSG_OP_VFS_MOUNT,

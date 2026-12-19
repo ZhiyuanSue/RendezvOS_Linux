@@ -281,6 +281,9 @@ static vfs_fat32_job_t *vfs_fat32_job_by_cookie(vfs_fat32_inst_t *f, u64 cookie)
 
 static void vfs_fat32_reply(vfs_fat32_inst_t *f, const char *rp, i64 result)
 {
+        /* Internal jobs (stop-flush) carry no reply port; nothing to do. */
+        if (!rp || !rp[0])
+                return;
         if (!ipc_rpc_reply_to_caller(f->service_id,
                                      IPC_RPC_RESP_OPCODE_DEFAULT,
                                      IPC_RPC_RESP_FMT_DEFAULT,
@@ -1113,7 +1116,16 @@ static void vfs_fat32_reap_stopped(vfs_fat32_inst_t *f)
 {
         if (!f)
                 return;
-        (void)vfs_backend_unregister(f->fat_listen);
+        /*
+         * The backend registry belongs to the VFS data thread; this runs
+         * on the stop reaper or a start context, so ask VFS to drop the
+         * entry via RPC (synchronous — the house rule for VFS listen).
+         * The sync reply also orders this ahead of any remount REGISTER:
+         * start_lock is still held, so a remount cannot even send until
+         * we return.
+         */
+        (void)vfs_backend_ipc_register(f->fat_listen, "", 0,
+                                       VFS_BACKEND_REG_UNREGISTER, NULL);
         if (f->data_ptr) {
                 ref_put(&f->data_ptr->refcount, free_thread_ref);
                 f->data_ptr = NULL;
@@ -1147,11 +1159,27 @@ void vfs_fat32_ensure_started_dev(u32 dev)
                 return;
         }
         if (atomic64_cas(&f->start_lock, 0, 1) != 0) {
-                while (!f->server_done && f->start_lock
+                /*
+                 * Lock owned by a concurrent start, or by an async stop
+                 * still draining (the reaper keeps start_lock held until
+                 * reap; server_done stays true until then, so testing it
+                 * here would never wait). Wait bounded for either the
+                 * instance to come up ready or the stop to finish and
+                 * free the lock; on the latter take it ourselves and
+                 * fall through to a fresh start. Callers (boot / mount
+                 * syscall / UT) are legitimate blocking contexts.
+                 */
+                while (f->start_lock && !(f->server_done && f->boot_ready_flag)
                        && ++spins < 10000000u) {
                         schedule(percpu(core_tm));
                 }
-                return;
+                if (f->server_done && f->boot_ready_flag) {
+                        return;
+                }
+                if (atomic64_cas(&f->start_lock, 0, 1) != 0) {
+                        pr_error("[VFS/fat32] vd%u start busy timeout\n", dev);
+                        return;
+                }
         }
         if (f->server_done && f->boot_ready_flag) {
                 f->start_lock = 0;
@@ -1242,18 +1270,33 @@ start_fail:
         f->start_lock = 0;
 }
 
-void vfs_fat32_ensure_started(void)
+error_t vfs_fat32_wait_ready_dev(u32 dev)
 {
-        vfs_fat32_ensure_started_dev(0);
-}
+        vfs_fat32_inst_t *f;
+        unsigned spins = 0;
 
-void vfs_fat32_wait_ready_dev(u32 dev)
-{
         vfs_fat32_ensure_started_dev(dev);
-        if (dev >= VFS_DISK_MAX || !g_fat[dev].server_done)
-                return;
-        while (!vfs_fat32_boot_ready_dev(dev))
+        if (dev >= VFS_DISK_MAX)
+                return -LINUX_ENODEV;
+        f = &g_fat[dev];
+        if (!f->server_done)
+                return -LINUX_ENODEV;
+        /*
+         * Bounded wait: a half-stopped instance (either thread exited
+         * without boot_ready) or a wedged boot must return an error, not
+         * spin forever — an infinite wait here escalates to the 15s hang
+         * timeout and powers the machine off.
+         */
+        while (!vfs_fat32_boot_ready_dev(dev)) {
+                if (f->data_exited || f->control_exited)
+                        return -LINUX_EIO;
+                if (++spins >= 10000000u) {
+                        pr_error("[VFS/fat32] vd%u wait ready timeout\n", dev);
+                        return -LINUX_EIO;
+                }
                 schedule(percpu(core_tm));
+        }
+        return REND_SUCCESS;
 }
 
 void vfs_fat32_stop_listen(const char *listen)
@@ -1277,21 +1320,58 @@ void vfs_fat32_stop_listen(const char *listen)
                 return;
         }
 
+        /*
+         * Phase 1 — durability. Post a real FLUSH job while the data
+         * thread is still live, and wait for the dirty FAT-table cache to
+         * drain to disk. The payload must match the dispatch decode format
+         * exactly ("pt"): the old "p" post failed ipc_serial_decode's
+         * item-count check and was silently dropped, so stop "flushed"
+         * nothing. Latching stop first is not an option either —
+         * ipc_fsm_data_loop exits at the top of its loop and would
+         * abandon the flush job mid-blk-round-trip.
+         */
+        if (f->fsm.data_thr) {
+                (void)ipc_fsm_post_to_data(&f->fsm, FAT_MSG_FLUSH, "pt",
+                                           (void *)0, (char *)NULL);
+        }
+        while (f->fs && fat32_rofs_fat_dirty(f->fs) && !f->data_exited
+               && ++spins < 10000000u) {
+                schedule(percpu(core_tm));
+        }
+        if (f->fs && fat32_rofs_fat_dirty(f->fs)) {
+                pr_error("[VFS/fat32] vd%u stop: fat cache still dirty\n",
+                         f->idx);
+        }
+
+        /*
+         * Phase 2 — teardown. stop is checked at the top of the data loop,
+         * but the thread may already be sleeping in schedule(); post one
+         * more FLUSH-shaped message purely as the wake (cache is clean by
+         * now, so it completes as a no-op). start_lock deliberately stays
+         * held until reap: clearing it early let a concurrent remount
+         * memset a half-dead instance and restart threads mid-teardown.
+         */
         f->fsm.stop = true;
         f->boot_ready_flag = false;
-        f->start_lock = 0;
         if (f->fsm.data_thr) {
-                (void)ipc_fsm_post_to_data(
-                        &f->fsm, FAT_MSG_FLUSH, "p", (void *)0);
+                (void)ipc_fsm_post_to_data(&f->fsm, FAT_MSG_FLUSH, "pt",
+                                           (void *)0, (char *)NULL);
         }
         if (global_port_table) {
                 (void)unregister_named_port(global_port_table, f->fat_listen);
         }
 
+        spins = 0;
         while (!vfs_fat32_threads_exited(f) && ++spins < 10000000u) {
                 schedule(percpu(core_tm));
         }
         if (!vfs_fat32_threads_exited(f)) {
+                /*
+                 * Half-stopped containment: keep start_lock held so
+                 * ensure_started cannot hand out a zombie instance (a
+                 * remount now fails after a bounded wait instead of
+                 * hanging or resurrecting live-but-stopped threads).
+                 */
                 pr_error("[VFS/fat32] stop vd%u timed out\n", f->idx);
                 return;
         }
@@ -1299,6 +1379,162 @@ void vfs_fat32_stop_listen(const char *listen)
         vfs_fat32_reap_stopped(f);
         f->start_lock = 0;
         pr_info("[VFS/fat32] stopped vd%u\n", f->idx);
+}
+
+/*
+ * Async stop plumbing. FS rule: a server data thread never runs a blocking
+ * wait — not even a bounded one. vfs_mount_unregister runs on the VFS data
+ * thread, so umount only marks + enqueues here; a one-shot reaper kthread
+ * performs vfs_fat32_stop_listen (FLUSH drain + joins).
+ *
+ * Ring handoff: producer = VFS data thread (serialized by its own loop),
+ * consumer = reaper. Every state flip is atomic64_cas (same ordering idiom
+ * as start_lock); the name bytes are written before the QUEUED flip.
+ */
+#define VFS_FAT32_STOP_RING   4u
+#define VFS_FAT32_STOP_IDLE   0ull
+#define VFS_FAT32_STOP_QUEUED 1ull
+#define VFS_FAT32_STOP_TAKEN  2ull
+
+typedef struct vfs_fat32_stop_slot {
+        volatile u64 state;
+        char listen[PORT_NAME_LEN_MAX];
+} vfs_fat32_stop_slot_t;
+
+static vfs_fat32_stop_slot_t g_stop_ring[VFS_FAT32_STOP_RING];
+static volatile u64 g_stop_reaper_live;
+
+static void vfs_fat32_stop_run_slot(vfs_fat32_stop_slot_t *s)
+{
+        vfs_fat32_stop_listen(s->listen);
+        s->listen[0] = '\0';
+        (void)atomic64_cas(&s->state, VFS_FAT32_STOP_TAKEN,
+                           VFS_FAT32_STOP_IDLE);
+}
+
+static void vfs_fat32_stop_drain_inline(void)
+{
+        u32 i;
+
+        /* Last-resort path (reaper spawn failed): caller thread eats the
+         * bounded waits rather than drop a stop request. */
+        for (i = 0; i < VFS_FAT32_STOP_RING; i++) {
+                vfs_fat32_stop_slot_t *s = &g_stop_ring[i];
+
+                if (atomic64_cas(&s->state, VFS_FAT32_STOP_QUEUED,
+                                 VFS_FAT32_STOP_TAKEN)
+                    == VFS_FAT32_STOP_QUEUED)
+                        vfs_fat32_stop_run_slot(s);
+        }
+}
+
+static void *vfs_fat32_stop_reaper(void *arg)
+{
+        (void)arg;
+
+        for (;;) {
+                bool did = false;
+                u32 i;
+
+                for (i = 0; i < VFS_FAT32_STOP_RING; i++) {
+                        vfs_fat32_stop_slot_t *s = &g_stop_ring[i];
+
+                        if (atomic64_cas(&s->state, VFS_FAT32_STOP_QUEUED,
+                                         VFS_FAT32_STOP_TAKEN)
+                            != VFS_FAT32_STOP_QUEUED)
+                                continue;
+                        vfs_fat32_stop_run_slot(s);
+                        did = true;
+                }
+                if (did)
+                        continue;
+
+                /*
+                 * Advertise exit, then re-check (clear-then-look vs the
+                 * producer's enqueue-then-test): an enqueue that raced our
+                 * final scan is adopted here instead of orphaned. A racing
+                 * second reaper is harmless — slots hand off by CAS.
+                 */
+                (void)atomic64_cas(&g_stop_reaper_live, 1, 0);
+                for (i = 0; i < VFS_FAT32_STOP_RING; i++) {
+                        vfs_fat32_stop_slot_t *s = &g_stop_ring[i];
+
+                        if (atomic64_cas(&s->state, VFS_FAT32_STOP_QUEUED,
+                                         VFS_FAT32_STOP_TAKEN)
+                            == VFS_FAT32_STOP_QUEUED) {
+                                vfs_fat32_stop_run_slot(s);
+                                did = true;
+                                break;
+                        }
+                }
+                if (!did)
+                        return NULL;
+                (void)atomic64_cas(&g_stop_reaper_live, 0, 1);
+        }
+}
+
+error_t vfs_fat32_stop_listen_async(const char *listen)
+{
+        vfs_fat32_inst_t *f = NULL;
+        bool enq = false;
+        u32 i;
+
+        if (!listen || !listen[0]) {
+                return -E_IN_PARAM;
+        }
+
+        for (i = 0; i < VFS_DISK_MAX; i++) {
+                if (g_fat[i].server_done
+                    && strcmp_s(g_fat[i].fat_listen, listen, PORT_NAME_LEN_MAX)
+                               == 0) {
+                        f = &g_fat[i];
+                        break;
+                }
+        }
+        if (!f) {
+                return REND_SUCCESS; /* not running — nothing to reap */
+        }
+
+        /*
+         * Gate the serving flag now: a remount RPC behind this umount must
+         * fail bounded (wait_ready → EIO) against the dying instance, not
+         * fast-path ensure_started while the reaper has not started.
+         */
+        f->boot_ready_flag = false;
+
+        for (i = 0; i < VFS_FAT32_STOP_RING; i++) {
+                vfs_fat32_stop_slot_t *s = &g_stop_ring[i];
+
+                if (s->state != VFS_FAT32_STOP_IDLE)
+                        continue;
+                strncpy(s->listen, listen, sizeof(s->listen) - 1);
+                s->listen[sizeof(s->listen) - 1] = '\0';
+                if (atomic64_cas(&s->state, VFS_FAT32_STOP_IDLE,
+                                 VFS_FAT32_STOP_QUEUED)
+                    == VFS_FAT32_STOP_IDLE) {
+                        enq = true;
+                        break;
+                }
+        }
+        if (!enq) {
+                pr_error("[VFS/fat32] stop ring full, inline stop\n");
+                vfs_fat32_stop_listen(listen);
+                return REND_SUCCESS;
+        }
+
+        if (atomic64_cas(&g_stop_reaper_live, 0, 1) == 0) {
+                Task_Manager *tm = task_manager_for_cpu(VFS_SERVICE_CPU_ID);
+
+                if (!tm
+                    || gen_thread_from_func(NULL, vfs_fat32_stop_reaper,
+                                            "vfs_fat_stop", tm, NULL)
+                               != REND_SUCCESS) {
+                        (void)atomic64_cas(&g_stop_reaper_live, 1, 0);
+                        pr_error("[VFS/fat32] reaper spawn failed, inline\n");
+                        vfs_fat32_stop_drain_inline();
+                }
+        }
+        return REND_SUCCESS;
 }
 
 static void vfs_backend_fat32_init(void)

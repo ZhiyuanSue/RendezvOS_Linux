@@ -249,7 +249,31 @@ void restore_stack(void)
 ## 🔐 安全规范
 
 ### 用户空间访问
+
+**铁律：内核代码不得直接解引用用户指针——`linux_layer/` 里不行，server 的数据线程里也不行。**
+
+> **为什么这么硬**：本项目是单地址空间（见 `CLAUDE.md` §2「先定个性」）。用户 VA 在内核态**是可以直接寻址的**，
+> 所以写错不会编译报错；但只要那一页没映射，就是一次在内核态取的 #PF → **整机 panic**，而不是 `-EFAULT`。
+> core 没有 `copy_from_user` / `access_ok` 这一层，替代它的是
+> `map_handler_user_kernel_copy()`（`core/include/rendezvos/mm/map_handler.h:179`）：逐页 `have_mapped(pin=true)`
+> → 经 per-CPU 映射窗口拷贝 → 解 pin。**兼容层的四个 `linux_mm_*_user` 包装就是它的唯一正当入口**
+> （`include/linux_compat/linux_mm_radix.h`，实现在 `linux_layer/mm/linux_mm_radix.c`）。
+
 **必须**通过 `linux_mm_store_to_user` / `linux_mm_load_from_user`（内部用 `have_mapped` + `map_handler_copy_data_range`）访问用户 VA；小结构体也可仿照 `sys_sigaltstack.c` 单页 `map_handler_map_slot`。**禁止**再写一套 slot 循环，也**禁止**把用户指针强转为内核指针。
+
+| 包装 | 用途 |
+|------|------|
+| `linux_mm_load_from_user(vs, user_va, dst, len)` | 用户 → 内核缓冲（syscall 入参） |
+| `linux_mm_store_to_user(vs, user_va, src, len)` | 内核 → 用户缓冲（syscall 出参） |
+| `linux_mm_load_cstring_from_user(vs, user_va, dst, cap)` | 用户 C 字符串（路径名等） |
+| `linux_mm_copy_user_range(vs, dst_uva, src_uva, len)` | 用户 ↔ 用户（`mremap` 搬家、`mmove` 一类） |
+| `linux_mm_user_range_ok(user_va, len)` | **只是门禁**：证明这个值落在用户半区、没有绕回。**不证明任何一页有映射**，因此绝不可以凭它就直接解引用 |
+
+**三条会咬人的事实：**
+
+1. **`vs` 传错比不映射更危险。** 这些包装按传入的 `VSpace` 查页表，传错地址空间不会报错——它会**安静地读到另一个进程的内存**。syscall 上下文一律用 `linux_current_vs()`（`include/linux_compat/proc_compat.h:134`）拿**发起者**的 vs；**server 是内核线程，它自己的 `vs` 不是发起者的 vs**——消息里传来的是 `u64 user_va`，必须解析成 owning task 的 `->vs` 再拷贝（现网正确姿势：`servers/vfs/vfs_open.c:162` → `vfs_kstat.c:85` 的 `linux_mm_store_to_user(task->vs, …)`）。
+2. **部分拷贝不回滚。** 跨页拷贝中途失败时，前面那些页**已经真的写进用户内存了**，包装不会撤销。所以多页循环必须按"短读/短写"上报，不能返回一个声称"什么都没发生"的错误码——`linux_layer/io/sys_write.c` 在块边界失败时返回已写字节数，就是这个道理。
+3. **只支持 4 KiB 叶子**；更大的映射会直接失败。返回的非 0 一律映射成 `-LINUX_EFAULT`（`linux_mm_errno_from_copy`，现居 `include/linux_compat/signal/signal_uapi.h:25`）。
 
 ```c
 ✅ 正确（syscall 写用户缓冲区）：

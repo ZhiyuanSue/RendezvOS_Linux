@@ -1,10 +1,12 @@
 /*
  * Futex: FUTEX_WAIT / FUTEX_WAKE (PRIVATE).
  *
- * Block model (core v0.1.0): each waiter embeds an anonymous Message_Port_t;
- * WAIT does recv_msg with should_block_hook rechecking the user word (20 §6.8);
- * optional timeout arms rendezvos_timer_event on the same port (same as
- * nanosleep). WAKE uses ipc_system_try_deliver. No core waitqueue.
+ * Block model (verified against core v0.1.2; semantics unchanged since
+ * v0.1.0): each waiter embeds an anonymous Message_Port_t; WAIT does recv_msg
+ * with should_block_hook rechecking the user word (20 §6.8); optional timeout
+ * arms rendezvos_timer_event on the same port (6-arg v0.1.2 API with a custom
+ * wait_port_put; same as nanosleep). WAKE uses ipc_system_try_deliver. No
+ * core waitqueue.
  */
 
 #include <common/dsa/list.h>

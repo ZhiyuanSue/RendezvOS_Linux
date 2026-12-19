@@ -350,15 +350,37 @@ i64 vfs_mount_unregister(const char *target, u64 flags)
                         strncpy(fstype, m->fstype, sizeof(fstype) - 1);
                         fstype[sizeof(fstype) - 1] = '\0';
 
+                        if (busy
+                            && strcmp_s(fstype, VFS_BACKEND_FSTYPE_VFAT,
+                                        VFS_BACKEND_FSTYPE_MAX)
+                                   == 0) {
+                                /*
+                                 * MNT_DETACH here would clear the mount
+                                 * record while the FAT instance must stay
+                                 * alive for open handles — nothing would
+                                 * ever reap it (instance leak). Lazy
+                                 * teardown (stop when the last handle under
+                                 * the path closes) is unimplemented; refuse
+                                 * instead of leaking.
+                                 */
+                                return -LINUX_EBUSY;
+                        }
+
                         (void)vfs_namespace_set_mount_cover(norm, false);
                         memset(m, 0, sizeof(*m));
                         if (strcmp_s(fstype,
                                      VFS_BACKEND_FSTYPE_VFAT,
                                      VFS_BACKEND_FSTYPE_MAX)
                                     == 0
-                            && vfs_mount_count_backend(backend) == 0
-                            && !busy) {
-                                vfs_fat32_stop_listen(backend);
+                            && vfs_mount_count_backend(backend) == 0) {
+                                /*
+                                 * Async: stop drains FLUSH and joins two
+                                 * threads (bounded, but waits all the same).
+                                 * This is the VFS data thread — FSM rule
+                                 * forbids blocking here; the fat32 reaper
+                                 * kthread does the teardown.
+                                 */
+                                vfs_fat32_stop_listen_async(backend);
                         }
                         return 0;
                 }

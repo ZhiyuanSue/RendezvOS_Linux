@@ -9,6 +9,7 @@
 #include <common/string.h>
 #include <modules/log/log.h>
 #include <rendezvos/error.h>
+#include <rendezvos/mm/allocator.h>
 #include <rendezvos/smp/percpu.h>
 #include <rendezvos/task/thread.h>
 
@@ -46,47 +47,84 @@ static void test_trunc_enosys(void)
         mark(servers_ut_expect_eq(S, "TRUNC", r, -LINUX_ENOSYS));
 }
 
+/*
+ * Buffers are DMA targets for the blk data thread (virtqueue writes straight
+ * into them), so they must be allocator-backed — never stack.
+ */
+static u8 *ut_dma_buf(void)
+{
+        struct allocator *alloc = percpu(kallocator);
+
+        if (!alloc || !alloc->m_alloc)
+                return NULL;
+        return alloc->m_alloc(alloc, 512);
+}
+
+static void ut_dma_free(u8 *p)
+{
+        struct allocator *alloc = percpu(kallocator);
+
+        if (p && alloc && alloc->m_free)
+                alloc->m_free(alloc, p);
+}
+
 static void test_read_sector0(void)
 {
-        u8 buf[512];
+        u8 *buf = ut_dma_buf();
         i64 r;
 
-        memset(buf, 0xab, sizeof(buf));
+        if (!buf) {
+                servers_ut_skip(S, "READ", "no dma buf");
+                return;
+        }
+        memset(buf, 0xab, 512);
         r = servers_ut_rpc(VFS_BACKEND_PORT_BLKDEV, BLK_MSG_READ, "pqqp",
-                           (void *)0, (u64)0, (u64)sizeof(buf), (void *)buf);
-        mark(servers_ut_expect_eq(S, "READ", r, (i64)sizeof(buf)));
+                           (void *)0, (u64)0, (u64)512, (void *)buf);
+        mark(servers_ut_expect_eq(S, "READ", r, (i64)512));
+        ut_dma_free(buf);
 }
 
 static void test_write_roundtrip(void)
 {
-        u8 wbuf[512];
-        u8 rbuf[512];
+        u8 *wbuf = ut_dma_buf();
+        u8 *rbuf = ut_dma_buf();
         i64 r;
-        u64 off = 60u * 1024u * 1024u; /* near end of 64MiB disk.img */
+        u64 off = 120u * 1024u * 1024u; /* near end of 128MiB disk.img, past packed payload */
 
-        memset(wbuf, 0x5a, sizeof(wbuf));
-        r = servers_ut_rpc(VFS_BACKEND_PORT_BLKDEV, BLK_MSG_WRITE, "pqqp",
-                           (void *)0, off, (u64)sizeof(wbuf), (void *)wbuf);
-        if (r < 0) {
-                servers_ut_skip(S, "WRITE", "write rejected (ro or err)");
+        if (!wbuf || !rbuf) {
+                servers_ut_skip(S, "WRITE", "no dma buf");
+                ut_dma_free(wbuf);
+                ut_dma_free(rbuf);
                 return;
         }
-        mark(servers_ut_expect_eq(S, "WRITE", r, (i64)sizeof(wbuf)));
 
-        memset(rbuf, 0, sizeof(rbuf));
+        memset(wbuf, 0x5a, 512);
+        r = servers_ut_rpc(VFS_BACKEND_PORT_BLKDEV, BLK_MSG_WRITE, "pqqp",
+                           (void *)0, off, (u64)512, (void *)wbuf);
+        if (r < 0) {
+                servers_ut_skip(S, "WRITE", "write rejected (ro or err)");
+                ut_dma_free(wbuf);
+                ut_dma_free(rbuf);
+                return;
+        }
+        mark(servers_ut_expect_eq(S, "WRITE", r, (i64)512));
+
+        memset(rbuf, 0, 512);
         r = servers_ut_rpc(VFS_BACKEND_PORT_BLKDEV, BLK_MSG_READ, "pqqp",
-                           (void *)0, off, (u64)sizeof(rbuf), (void *)rbuf);
+                           (void *)0, off, (u64)512, (void *)rbuf);
         {
                 unsigned i;
-                bool ok = (r == (i64)sizeof(rbuf));
+                bool ok = (r == (i64)512);
 
-                for (i = 0; ok && i < sizeof(wbuf); i++) {
+                for (i = 0; ok && i < 512u; i++) {
                         if (wbuf[i] != rbuf[i])
                                 ok = false;
                 }
                 mark(servers_ut_expect_true(S, "WRITE_roundtrip", ok,
                                             "mismatch"));
         }
+        ut_dma_free(wbuf);
+        ut_dma_free(rbuf);
 }
 
 static void test_irq_done_idle(void)
@@ -113,17 +151,26 @@ static void test_irq_done_idle(void)
 /* Order: two READs — second may pending while first in flight. */
 static void test_order_pending_reads(void)
 {
-        u8 a[512], b[512];
+        u8 *a = ut_dma_buf();
+        u8 *b = ut_dma_buf();
         i64 ra, rb;
 
-        memset(a, 0, sizeof(a));
-        memset(b, 0, sizeof(b));
+        if (!a || !b) {
+                servers_ut_skip(S, "ORDER_pending", "no dma buf");
+                ut_dma_free(a);
+                ut_dma_free(b);
+                return;
+        }
+        memset(a, 0, 512);
+        memset(b, 0, 512);
         ra = servers_ut_rpc(VFS_BACKEND_PORT_BLKDEV, BLK_MSG_READ, "pqqp",
-                            (void *)0, (u64)0, (u64)sizeof(a), (void *)a);
+                            (void *)0, (u64)0, (u64)512, (void *)a);
         rb = servers_ut_rpc(VFS_BACKEND_PORT_BLKDEV, BLK_MSG_READ, "pqqp",
-                            (void *)0, (u64)512, (u64)sizeof(b), (void *)b);
-        mark(servers_ut_expect_eq(S, "ORDER_pending_a", ra, (i64)sizeof(a)));
-        mark(servers_ut_expect_eq(S, "ORDER_pending_b", rb, (i64)sizeof(b)));
+                            (void *)0, (u64)512, (u64)512, (void *)b);
+        mark(servers_ut_expect_eq(S, "ORDER_pending_a", ra, (i64)512));
+        mark(servers_ut_expect_eq(S, "ORDER_pending_b", rb, (i64)512));
+        ut_dma_free(a);
+        ut_dma_free(b);
 }
 
 int servers_ut_blkdev_run(void)

@@ -24,17 +24,43 @@ static inline bool linux_vspace_is_user_table(const VSpace* vs)
                && vs->root_radix;
 }
 
+/**
+ * @brief Gate a raw user pointer: reject kernel VAs and wrap-around.
+ *
+ * Necessary but NOT sufficient — it only proves the value lies in the user
+ * half of the address space, not that any page is mapped. Never dereference
+ * @p user_va on the strength of this check alone: an unmapped user VA faults,
+ * and a fault taken in kernel mode panics the machine. Use the accessors
+ * below, which validate per page and return an error instead.
+ */
+bool linux_mm_user_range_ok(u64 user_va, size_t len);
+
 /** True when no radix/PTE entry covers any page in [@p hint, hint + @p
  * page_num). */
 bool linux_mm_range_is_free(VSpace* vs, vaddr hint, size_t page_num);
 
-/** Copy @p len bytes from kernel @p src to user VA @p user_va (mapped pages
- * only). */
+/**
+ * Copy @p len bytes from kernel @p src to user VA @p user_va.
+ *
+ * @param vs Owner of @p user_va. Must be a user table, not `root_vspace` —
+ *        passing the wrong address space is how a cross-thread user pointer
+ *        silently reads another process's memory.
+ *
+ * Page-by-page (each page validated in @p vs, 4 KiB leaves only), so an
+ * unmapped or huge-page span returns an error instead of faulting. A failure
+ * partway does NOT roll back the pages already copied: on a short result,
+ * report the bytes actually transferred, not an error with zero progress.
+ */
 error_t linux_mm_store_to_user(VSpace* vs, u64 user_va, const void* src,
                                size_t len);
 
-/** Copy @p len bytes from user VA @p user_va to kernel @p dst (mapped pages
- * only). */
+/**
+ * Copy @p len bytes from user VA @p user_va to kernel @p dst.
+ *
+ * Same contract as `linux_mm_store_to_user` (@p vs ownership, per-page
+ * validation, no rollback). Kernel code must never touch a user buffer
+ * directly — not in `linux_layer`, not in a server data thread.
+ */
 error_t linux_mm_load_from_user(VSpace* vs, u64 user_va, void* dst, size_t len);
 
 /**

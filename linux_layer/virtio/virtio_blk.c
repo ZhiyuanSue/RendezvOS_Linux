@@ -27,6 +27,13 @@ typedef struct virtio_blk_dev {
         struct virtio_vq_waiter waiter;
         u64 capacity;
         bool ready;
+        /*
+         * Depth-1 device contract: set by submit, cleared on the
+         * try_complete that harvests the request. A submit while set is a
+         * caller ordering bug (or a wedged device after a timed-out sync
+         * xfer — then we stay latched so no second request races the DMA).
+         */
+        bool inflight;
         void (*comp_notify)(void *arg);
         void *comp_notify_arg;
 } virtio_blk_dev_t;
@@ -115,8 +122,13 @@ error_t virtio_blk_submit_dev(u32 dev, u32 type, u64 sector, void *buf,
 
         if (!b || !buf || nsectors == 0)
                 return -E_IN_PARAM;
-        if (sector + nsectors > b->capacity)
+        /* sector + nsectors can u64-wrap; compare against the remainder. */
+        if (sector >= b->capacity || nsectors > b->capacity - sector)
                 return -E_IN_PARAM;
+        if (b->inflight) {
+                pr_error("[virtio-blk] vd%u submit while in flight\n", dev);
+                return -E_RENDEZVOS;
+        }
 
         alloc = percpu(kallocator);
         if (!alloc || !alloc->m_alloc || !alloc->m_free)
@@ -146,9 +158,25 @@ error_t virtio_blk_submit_dev(u32 dev, u32 type, u64 sector, void *buf,
                 return head;
         }
 
-        virtqueue_kick(b->vq);
+        /*
+         * No kick here: the caller must publish its "waiting for IRQ"
+         * state *before* the device can complete, or the completion
+         * interrupt lands while the state machine still thinks nothing is
+         * outstanding and gets dropped. Caller orders: submit → publish
+         * state → virtio_blk_kick_dev().
+         */
+        b->inflight = true;
         *cookie_out = req;
         return REND_SUCCESS;
+}
+
+void virtio_blk_kick_dev(u32 dev)
+{
+        virtio_blk_dev_t *b = virtio_blk_slot(dev);
+
+        if (!b || !b->vq)
+                return;
+        virtqueue_kick(b->vq);
 }
 
 error_t virtio_blk_submit(u32 type, u64 sector, void *buf, u32 nsectors,
@@ -168,6 +196,7 @@ error_t virtio_blk_try_complete_dev(u32 dev, void **cookie_out, u32 *len_out)
         cookie = virtqueue_get_buf(b->vq, len_out);
         if (!cookie)
                 return -E_REND_AGAIN;
+        b->inflight = false;
         *cookie_out = cookie;
         return REND_SUCCESS;
 }
@@ -213,6 +242,7 @@ static error_t virtio_blk_xfer_dev(u32 dev, u32 type, u64 sector, void *buf,
         err = virtio_blk_submit_dev(dev, type, sector, buf, nsectors, &cookie);
         if (err != REND_SUCCESS)
                 return err;
+        virtio_blk_kick_dev(dev);
 
         /* Boot/smoke: NO_INTERRUPT; poll used ring (no blkdev FSM yet). */
         for (;;) {
@@ -220,6 +250,14 @@ static error_t virtio_blk_xfer_dev(u32 dev, u32 type, u64 sector, void *buf,
                 if (err == REND_SUCCESS)
                         break;
                 if (++spins > spin_limit) {
+                        /*
+                         * Timeout containment: the request may still be
+                         * live in the ring — do NOT free the req or clear
+                         * inflight (freeing would let the device DMA into
+                         * recycled memory, and a follow-up submit would
+                         * race it). Leave the device latched so submits
+                         * keep failing; caller surfaces the I/O error.
+                         */
                         pr_error("[virtio-blk] sync xfer poll timeout\n");
                         return -E_RENDEZVOS;
                 }

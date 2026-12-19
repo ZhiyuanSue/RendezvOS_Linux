@@ -38,8 +38,9 @@
  * then poweroff (skip /init).
  *
  * x86 multiboot: QEMU prefixes the kernel image path in cmdline; drop that
- * token. cmdline_ptr may also point into stomped multiboot RAM — empty then
- * falls back to default (core durable copy still recommended).
+ * token. Since core v0.1.2 (store_cmdline) cmdline_ptr points at a durable
+ * kernel-owned copy, so it cannot be stomped; empty still falls back to
+ * default. Our local buffer remains only for in-place whitespace split.
  */
 
 #ifndef LINUX_COMPAT_SERVER_UT

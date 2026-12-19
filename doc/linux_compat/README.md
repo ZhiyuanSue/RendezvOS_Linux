@@ -24,6 +24,8 @@
 
 **不放进 live 的：** 完成报告、过时提案、bugfix 考古、已被协议/STATUS 取代的长设计评审 → [`archive/`](archive/README.md)（时间线 + 主题双索引）。
 
+**`archive/` 内的相对链接不做维护**（历史快照，迁移动过目录后多数已失效）；要引用结论请引 live 正文，不要在 archive 正文里续链。修 live 文档时也不必顺带回填 archive。
+
 根目录 3 行 `Moved` stub **不是** live 正文，只防断链。
 
 ---
@@ -44,6 +46,8 @@
 |------|------|
 | [`GOALS_AND_CORE_CONTRACT.md`](GOALS_AND_CORE_CONTRACT.md) | 总目标、compat 政策、对 core 契约 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 分层、IPC vs 直调 core |
+| [`MODEL_CORE_PRIMITIVES.md`](MODEL_CORE_PRIMITIVES.md) | **core 八族原语谱表 + 细粒度锁清单 + 能力缺口/已具备项**（`CLAUDE.md` §2.1 的明细附录；按需读） |
+| [`MODEL_WAIT_POINTS.md`](MODEL_WAIT_POINTS.md) | ⚠️ **等待点标准搭法**：七件套零件表 + 现网六实现（挂在哪/谁投消息/兜底）+ 自查四问（`CLAUDE.md` §2.6 的明细附录；**写任何会阻塞的 syscall 前必读**） |
 | [`CODE_STRUCTURE.md`](CODE_STRUCTURE.md) | 源码目录与模块职责 |
 | [`DATA_MODEL.md`](DATA_MODEL.md) | 进程/线程/登记簿概念 |
 | [`APPEND_HOOKS.md`](APPEND_HOOKS.md) | append 生命周期 hook |
@@ -68,7 +72,9 @@
 
 ## L — 活跃方案（未完成主线）
 
-当前没有未完成的 L 类主线。新开大主线时：新开一篇 L 类方案，并在 `NEXT_PLAN` / `PROGRESS` 挂链；**不要**把已完成方案留在 L。mount M0–M3 已归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。
+| [`IO_PERF_PLAN.md`](IO_PERF_PLAN.md) | I/O 性能主线（S1 批量化 / S2 中断合流 / S3 / S4）：**S2 代码已就位待验证门，S1 已设计未实施，S3 未开始，S4 冻结** |
+
+新开大主线时：新开一篇 L 类方案，并在 `NEXT_PLAN` / `PROGRESS` 挂链；**不要**把已完成方案留在 L。mount M0–M3 已归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。
 
 ---
 

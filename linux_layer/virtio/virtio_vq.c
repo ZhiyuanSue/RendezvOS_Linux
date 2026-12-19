@@ -201,16 +201,29 @@ void *virtqueue_get_buf(struct virtqueue *vq, u32 *len_out)
         if (!vq)
                 return NULL;
 
-        virtio_rmb();
         used_idx = vq->used->idx;
         if (used_idx == vq->last_used_idx)
                 return NULL;
+
+        /*
+         * The device writes used->ring[i] *before* bumping used->idx; on
+         * weakly-ordered CPUs (aarch64) the ring slot must not be consumed
+         * ahead of the idx load, so the read barrier sits *between* them
+         * (Linux virtio_has_used + virtio_rmb pattern).
+         */
+        virtio_rmb();
 
         last = vq->last_used_idx % vq->num;
         ue = &vq->used->ring[last];
         id = (u16)ue->id;
         if (len_out)
                 *len_out = ue->len;
+
+        if (id >= vq->num) {
+                /* Bogus id from the device: skip the slot, never index data[]. */
+                vq->last_used_idx++;
+                return NULL;
+        }
 
         head = id;
         data = vq->data[head];

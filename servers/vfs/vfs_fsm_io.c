@@ -32,6 +32,39 @@
 #define VFS_FSM_IO_CHUNK 4096u
 #endif
 
+/*
+ * S2 page-snapped read requests (IO_PERF_PLAN §2): each backend READ round
+ * stays inside one page_slice page and extends to that page's end, so a
+ * completed round is exactly what vfs_page_cache_fill_inode() can store —
+ * only fully fetched pages may enter the cache (a partial page would hold
+ * zeros for bytes never read). Linux semantics: any cold read pulls the
+ * whole page. WRITE keeps plain chunking.
+ */
+static u64 vfs_fsm_read_chunk_len(const vfs_open_handle_t *file, u64 remaining)
+{
+        u64 avail = (u64)PAGE_SIZE - (file->offset & (u64)(PAGE_SIZE - 1u));
+        u64 len = remaining;
+
+        if (len > avail) {
+                len = avail;
+        }
+        if (len > VFS_FSM_IO_CHUNK) {
+                len = VFS_FSM_IO_CHUNK;
+        }
+        return len;
+}
+
+static u64 vfs_fsm_rw_chunk_len(vfs_fsm_job_t *j, vfs_open_handle_t *file)
+{
+        if (j->kind == VFS_KIND_READ) {
+                return vfs_fsm_read_chunk_len(file, j->remaining);
+        }
+        if (j->remaining > VFS_FSM_IO_CHUNK) {
+                return VFS_FSM_IO_CHUNK;
+        }
+        return j->remaining;
+}
+
 static error_t vfs_fsm_issue_rw_nested(vfs_fsm_job_t *j,
                                        vfs_open_handle_t *file)
 {
@@ -100,10 +133,7 @@ vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
                 return VFS_FSM_DONE;
         }
 
-        j->chunk_len = j->remaining;
-        if (j->chunk_len > VFS_FSM_IO_CHUNK) {
-                j->chunk_len = VFS_FSM_IO_CHUNK;
-        }
+        j->chunk_len = vfs_fsm_rw_chunk_len(j, file);
 
         if (j->kind == VFS_KIND_WRITE) {
                 if (linux_mm_load_from_user(task->vs,
@@ -162,10 +192,7 @@ vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
                                         vfs_fsm_finish(j, (i64)j->total);
                                         return VFS_FSM_DONE;
                                 }
-                                j->chunk_len = j->remaining;
-                                if (j->chunk_len > VFS_FSM_IO_CHUNK) {
-                                        j->chunk_len = VFS_FSM_IO_CHUNK;
-                                }
+                                j->chunk_len = vfs_fsm_rw_chunk_len(j, file);
                                 n = -1;
                         }
                 }
@@ -187,6 +214,7 @@ void vfs_fsm_resume_rw(vfs_fsm_job_t *j, i64 nested_result)
         linux_proc_resource_t *task;
         error_t e;
         i64 n = nested_result;
+        u64 advance = (u64)n;
 
         vfs_fsm_apply_cred(j);
         vfs_fsm_running = j;
@@ -208,25 +236,40 @@ void vfs_fsm_resume_rw(vfs_fsm_job_t *j, i64 nested_result)
         }
 
         if (j->kind == VFS_KIND_READ) {
+                u64 store;
+
+                /*
+                 * S2: the request was page-snapped (extended to page end)
+                 * so the completed round is cache-fillable; n can exceed
+                 * what the user still wants. The user buffer only receives
+                 * min(n, remaining) — never more (buffer safety) — and the
+                 * offset/total advance by the consumed bytes only. The
+                 * full n bytes are handed to the page cache before the
+                 * offset moves (file->offset is still the request offset).
+                 */
+                store = (u64)n < j->remaining ? (u64)n : j->remaining;
                 if (linux_mm_store_to_user(task->vs,
                                            j->user_buf + j->total,
                                            j->chunk,
-                                           (size_t)n)
+                                           (size_t)store)
                     != REND_SUCCESS) {
                         vfs_fsm_finish(j,
                                        j->total > 0 ? (i64)j->total :
                                                       -LINUX_EFAULT);
                         return;
                 }
+                vfs_page_cache_fill_inode(&file->ino, file->offset, j->chunk,
+                                          (u64)n);
+                advance = store;
         } else if (j->kind == VFS_KIND_WRITE) {
                 /* Disk-backed files may have been cached on exec/read. */
                 vfs_page_cache_drop(file->ino.path);
         }
 
-        file->offset += (u64)n;
-        j->total += (u64)n;
-        if (j->remaining >= (u64)n) {
-                j->remaining -= (u64)n;
+        file->offset += advance;
+        j->total += advance;
+        if (j->remaining >= advance) {
+                j->remaining -= advance;
         } else {
                 j->remaining = 0;
         }
@@ -236,10 +279,7 @@ void vfs_fsm_resume_rw(vfs_fsm_job_t *j, i64 nested_result)
                 return;
         }
 
-        j->chunk_len = j->remaining;
-        if (j->chunk_len > VFS_FSM_IO_CHUNK) {
-                j->chunk_len = VFS_FSM_IO_CHUNK;
-        }
+        j->chunk_len = vfs_fsm_rw_chunk_len(j, file);
 
         if (j->kind == VFS_KIND_WRITE) {
                 if (linux_mm_load_from_user(task->vs,

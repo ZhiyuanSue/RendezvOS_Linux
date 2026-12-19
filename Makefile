@@ -129,7 +129,7 @@ root_dirs:
 # Pack build/disk_root → FAT32 disk.img (requires `make user` first).
 disk: root_dirs
 	@test -d $(ROOT_BUILD_DIR)/disk_root/tests || (echo "ERROR: $(ROOT_BUILD_DIR)/disk_root/tests missing — run make user ARCH=$(ARCH) first" && exit 1)
-	@python3 $(ROOT_DIR)/script/rootfs/build_disk.py $(ROOT_BUILD_DIR)/disk_root $(DISK_IMG) 64
+	@python3 $(ROOT_DIR)/script/rootfs/build_disk.py $(ROOT_BUILD_DIR)/disk_root $(DISK_IMG) 128
 	@mkdir -p $(ROOT_BUILD_DIR)/disk2_root
 	@printf 'vd1\n' > $(ROOT_BUILD_DIR)/disk2_root/whoami
 	@python3 $(ROOT_DIR)/script/rootfs/build_disk.py $(ROOT_BUILD_DIR)/disk2_root $(DISK2_IMG) 16

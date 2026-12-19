@@ -793,6 +793,135 @@ static i64 vfs_pcache_copy_from_entry(vfs_pcache_entry_t *ent, u64 offset,
         return (i64)len;
 }
 
+/*
+ * Insert one fully fetched page (copy_len ≤ PAGE_SIZE; the tail shorter
+ * than a page is EOF padding and legal to zero). Existing page: touch only.
+ */
+static void vfs_pcache_fill_page(vfs_pcache_entry_t *ent, u64 pgoff,
+                                 const u8 *src, u64 copy_len)
+{
+        struct allocator *alloc = vfs_pcache_alloc();
+        struct page_slice_entry *pe;
+        vaddr page;
+        error_t err;
+
+        if (!ent || !ent->slice || !alloc || !alloc->m_alloc
+            || !alloc->m_free) {
+                return;
+        }
+
+        pe = page_slice_lookup(ent->slice, pgoff);
+        if (pe) {
+                vfs_pcache_touch_page(ent, pe);
+                return;
+        }
+
+        page = (vaddr)alloc->m_alloc(alloc, PAGE_SIZE);
+        if (!page) {
+                return;
+        }
+        memcpy((void *)page, src, (size_t)copy_len);
+        if (copy_len < PAGE_SIZE) {
+                memset((void *)(page + copy_len), 0, PAGE_SIZE - copy_len);
+        }
+
+        err = page_slice_insert_page(ent->slice, pgoff, page, 0);
+        if (err != REND_SUCCESS) {
+                alloc->m_free(alloc, (void *)page);
+                return;
+        }
+        pe = page_slice_lookup(ent->slice, pgoff);
+        if (pe) {
+                INIT_LIST_HEAD(&pe->page_list_node);
+                vfs_pcache_page_link_inactive(ent, pe);
+        }
+}
+
+void vfs_page_cache_fill_inode(const vfs_inode_t *ino, u64 offset,
+                               const void *buf, u64 len)
+{
+        char norm[VFS_PATH_MAX];
+        vfs_pcache_entry_t *ent;
+        u64 done = 0;
+
+        if (!ino || !buf || len == 0 || ino->is_dir) {
+                return;
+        }
+        if (ino->size == 0 || ino->size > VFS_PCACHE_MAX_CACHED) {
+                return;
+        }
+        if (offset >= ino->size) {
+                return;
+        }
+        /* Mapped backends (cpio/ramfs) populate through their own read path. */
+        if (vfs_inode_source_kva(ino) != 0) {
+                return;
+        }
+        if (len > ino->size - offset) {
+                len = ino->size - offset;
+        }
+
+        vfs_path_normalize(ino->path, norm, sizeof(norm));
+        ent = vfs_pcache_find(norm);
+        if (ent && ent->size != ino->size) {
+                /* Stale size (file truncated/resized elsewhere): recreate. */
+                vfs_pcache_free_entry(ent);
+                ent = NULL;
+        }
+        if (!ent) {
+                ent = vfs_pcache_alloc_slot(norm);
+                if (!ent) {
+                        return;
+                }
+                ent->size = ino->size;
+                ent->backend_caps = ino->backend_caps;
+                ent->storage = ino->storage;
+                ent->dirty = false;
+                ent->slice = page_slice_create(0, (size_t)ino->size);
+                if (!ent->slice) {
+                        vfs_pcache_destroy_entry(ent);
+                        return;
+                }
+        }
+        if (!ent->slice) {
+                return;
+        }
+
+        while (done < len) {
+                u64 off = offset + done;
+                u64 pgoff = PAGE_SLICE_BYTE_TO_PGOFF(off);
+                u64 in_page = PAGE_SLICE_IN_PAGE_OFF(off);
+                u64 page_start = pgoff * PAGE_SIZE;
+                u64 page_avail = PAGE_SIZE;
+                u64 take;
+
+                if (page_start + page_avail > ino->size) {
+                        page_avail = ino->size - page_start;
+                }
+
+                /*
+                 * Cache only pages fully covered by the fetched window:
+                 * a partial page would store zeros for bytes we never
+                 * read. Read requests are page-snapped (vfs_fsm_io.c),
+                 * so a sequential miss hits this fast path every round.
+                 */
+                if (in_page != 0 || (len - done) < page_avail) {
+                        take = PAGE_SIZE - in_page;
+                        if (take > (len - done)) {
+                                take = len - done;
+                        }
+                        done += take;
+                        continue;
+                }
+
+                vfs_pcache_fill_page(ent, pgoff, (const u8 *)buf + done,
+                                     page_avail);
+                done += page_avail;
+        }
+
+        vfs_pcache_touch_file(ent);
+}
+
 i64 vfs_page_cache_try_read_inode(const vfs_inode_t *ino, u64 offset, void *buf,
                                   u64 len)
 {

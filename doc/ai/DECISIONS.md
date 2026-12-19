@@ -269,7 +269,7 @@ Format: Context / Decision / Consequences.
 - Consequences:
   - Removed `Tcb_Base`, `get_cpu_current_task`, `new_task_structure` / `delete_task`, `root_task`, task append hooks.
   - VFS/clean must use `proc->vs` (non-owning cache) or the client thread’s `vs`, never `linux_current_vs()` on a kernel server thread.
-  - Docs: [`task-thread.md`](../../core/docs/task-thread.md), [`APPEND_HOOKS.md`](../linux_compat/APPEND_HOOKS.md), [`DATA_MODEL.md`](../linux_compat/DATA_MODEL.md).
+  - Docs: [`core/docs/v0.1/full/03-任务与调度/`](../../core/docs/v0.1/full/03-任务与调度/), [`APPEND_HOOKS.md`](../linux_compat/APPEND_HOOKS.md), [`DATA_MODEL.md`](../linux_compat/DATA_MODEL.md).
 
 ---
 
@@ -285,7 +285,7 @@ Format: Context / Decision / Consequences.
 
 - Context: Need fixed-capacity multi-zone before buddy is up (no early allocator). A parallel `pmm_zone_config` / “slot” table duplicated `MemZone` fields. Initcall / compat is too late for `phy_mm_init`.
 - Decision: `ZONE_NR_MAX` capacity + `nr_mem_zones` compact prefix. Weak **`configure_pmm_zones_hook`** (strong override in arch/early `.o`) writes `mem_zones[i].{lower_addr,upper_addr,pmm}` and `nr_mem_zones`; `pmm_configure_zones` validates / falls back to single NORMAL+buddy; `split_pmm_zones` only intersects with `m_regions`. No second boot-config struct.
-- Consequences: Second pool (e.g. DMA) is an early strong hook + static `struct pmm`, not a late compat feature. Callers pick the zone’s `pmm` explicitly. See [`core/docs/memory.md`](../../core/docs/memory.md) §2.4.1, USING §3.8a, TODO_DONE #60.
+- Consequences: Second pool (e.g. DMA) is an early strong hook + static `struct pmm`, not a late compat feature. Callers pick the zone’s `pmm` explicitly. See [`core/docs/v0.1/full/02-内存管理/`](../../core/docs/v0.1/full/02-内存管理/)（PMM 分区）.
 
 ---
 
@@ -557,7 +557,7 @@ Format: Context / Decision / Consequences.
 - Context: Boot wait used `linux_thread_append_t` cookie (then `test_cookie`) via `clean_server` → notify. Fork children inherited the cookie and **prematurely completed** the wait while the parent was still in `wait4`.
 - Decision: **`linux_thread_append_copy`** clears `boot_wait_cookie` (formerly `test_cookie`) and `clear_tid` on every `copy_thread` child. Only Path-B `/init` keeps the cookie (set in `linux_boot.c` after spawn).
 - Consequences:
-  - Documented in [`APPEND_HOOKS.md`](linux_compat/APPEND_HOOKS.md) §5, [`BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](linux_compat/BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) §B, and [`CROSS_ARCH_VERIFICATION_LOG.md`](linux_compat/CROSS_ARCH_VERIFICATION_LOG.md) checklist.
+  - Documented in [`APPEND_HOOKS.md`](../linux_compat/APPEND_HOOKS.md) §5, [`BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md`](../linux_compat/BUGFIX_FORK_SYSCALL_STALE_USER_CONTEXT.md) §B, and [`CROSS_ARCH_VERIFICATION_LOG.md`](../linux_compat/CROSS_ARCH_VERIFICATION_LOG.md) checklist.
   - Any new `copy_thread` consumer must keep `thread.copy` clearing boot-wait-only fields.
 
 ---

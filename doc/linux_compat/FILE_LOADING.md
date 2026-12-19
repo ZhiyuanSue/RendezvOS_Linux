@@ -2,7 +2,7 @@
 
 > **Status**: 现行（2026-07-09）  
 > **Index**: [`README.md`](README.md) · [`INITRAMFS_PLAN.md`](INITRAMFS_PLAN.md) · [`EXECVE_IMPLEMENTATION_STATUS.md`](EXECVE_IMPLEMENTATION_STATUS.md)  
-> **Core 边界**: 灌 slice / 生命周期在 compat；`load_elf_to_vs` 与 `page_slice_copy_*` 在 core（见 [`core/docs/USING_CORE.md`](../../core/docs/USING_CORE.md)）
+> **Core 边界**: 灌 slice / 生命周期在 compat；`load_elf_to_vs` 与 `page_slice_copy_*` 在 core（见 [`03-01-线程创建与ELF加载.md`](../../core/docs/v0.1/full/03-任务与调度/03-01-线程创建与ELF加载.md)、[`02-05-page_slice稀疏页索引.md`](../../core/docs/v0.1/full/02-内存管理/02-05-page_slice稀疏页索引.md)）
 
 ---
 

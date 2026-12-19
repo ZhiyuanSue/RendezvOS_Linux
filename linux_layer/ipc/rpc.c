@@ -533,25 +533,6 @@ i64 ipc_rpc_call_va_uninterruptible(Named_Message_Port_t* server_port,
                                      ap);
 }
 
-i64 ipc_rpc_call(Named_Message_Port_t* server_port,
-                 Named_Message_Port_t* reply_port, u32 req_opcode,
-                 const char* req_fmt, ...)
-{
-        va_list ap;
-        i64 ret;
-
-        va_start(ap, req_fmt);
-        ret = ipc_rpc_call_va(server_port,
-                              reply_port,
-                              req_opcode,
-                              req_fmt,
-                              IPC_RPC_RESP_OPCODE_DEFAULT,
-                              IPC_RPC_RESP_FMT_DEFAULT,
-                              ap);
-        va_end(ap);
-        return ret;
-}
-
 i64 ipc_rpc_call_named_va(const char* server_port_name,
                           Named_Message_Port_t* reply_port, u32 req_opcode,
                           const char* req_fmt, u32 resp_opcode,
@@ -577,25 +558,6 @@ i64 ipc_rpc_call_named_va(const char* server_port_name,
                               resp_fmt,
                               ap);
         ref_put(&server_port->refcount, free_named_message_port_ref);
-        return ret;
-}
-
-i64 ipc_rpc_call_named(const char* server_port_name,
-                       Named_Message_Port_t* reply_port, u32 req_opcode,
-                       const char* req_fmt, ...)
-{
-        va_list ap;
-        i64 ret;
-
-        va_start(ap, req_fmt);
-        ret = ipc_rpc_call_named_va(server_port_name,
-                                    reply_port,
-                                    req_opcode,
-                                    req_fmt,
-                                    IPC_RPC_RESP_OPCODE_DEFAULT,
-                                    IPC_RPC_RESP_FMT_DEFAULT,
-                                    ap);
-        va_end(ap);
         return ret;
 }
 
@@ -1867,7 +1829,7 @@ static void ipc_rpc_coop_drain_recv(Named_Message_Port_t** port_io,
         }
 }
 
-/* Shared engine turn for leaf listen and cd data. Returns true if work parked.
+/* Shared engine turn for leaf listen. Returns true if work parked.
  */
 static bool ipc_rpc_coop_engine_step(
         Named_Message_Port_t** port_io, const char* listen_port_name,
@@ -1890,33 +1852,6 @@ static bool ipc_rpc_coop_engine_step(
         if (poll_extra)
                 parked = poll_extra(poll_extra_ctx) || parked;
         return parked;
-}
-
-/*
- * Known-peer forward after dequeue_recv_msg: core ipc_system_deliver_to only
- * (18§1.5 / 20§7.3 — do not enqueue_msg_for_send a recv-dequeued Message_t).
- */
-static void ipc_rpc_cd_forward_to_data(Thread_Base* data, Message_t* msg)
-{
-        error_t e;
-
-        if (!data || !msg) {
-                if (msg)
-                        ref_put(&msg->ms_queue_node.refcount, free_message_ref);
-                return;
-        }
-
-        for (;;) {
-                e = ipc_system_deliver_to(data, msg, false);
-                if (e == REND_SUCCESS)
-                        return;
-                if (e == -E_REND_AGAIN) {
-                        schedule(percpu(core_tm));
-                        continue;
-                }
-                pr_error("[IPC-RPC] cd forward failed err=%d\n", (int)e);
-                return;
-        }
 }
 
 void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
@@ -1984,94 +1919,5 @@ void ipc_rpc_coop_server_loop(const char* listen_port_name, u32 service_id,
                                                q,
                                                poll_extra,
                                                poll_extra_ctx);
-        }
-}
-
-void ipc_rpc_cd_data_loop(u32 service_id, u32 resp_opcode, const char* resp_fmt,
-                          ipc_rpc_coop_handler_t handler,
-                          ipc_rpc_coop_queue_t* q,
-                          ipc_server_poll_fn_t poll_extra, void* poll_extra_ctx,
-                          Thread_Base** data_thread_slot)
-{
-        Thread_Base* self;
-
-        if (!handler || !q)
-                return;
-
-        if (!q->inited)
-                ipc_rpc_coop_queue_init(q);
-
-        self = get_cpu_current_thread();
-        if (data_thread_slot)
-                *data_thread_slot = self;
-
-        pr_info("[IPC-RPC] cd data loop service_id=%u\n", service_id);
-
-        while (1) {
-                bool inbox;
-
-                (void)ipc_rpc_coop_engine_step(NULL,
-                                               NULL,
-                                               service_id,
-                                               resp_opcode,
-                                               resp_fmt,
-                                               handler,
-                                               q,
-                                               poll_extra,
-                                               poll_extra_ctx);
-
-                inbox = self
-                        && atomic64_load((volatile const u64*)&self
-                                                 ->recv_pending_cnt.counter)
-                                   != 0;
-                if (inbox)
-                        continue;
-                schedule(percpu(core_tm));
-        }
-}
-
-void ipc_rpc_cd_control_loop(const char* listen_port_name,
-                             Thread_Base** data_thread_slot)
-{
-        Named_Message_Port_t* port;
-
-        if (!listen_port_name || !data_thread_slot)
-                return;
-
-        port = ipc_server_coop_lookup(listen_port_name);
-        pr_info("[IPC-RPC] cd control loop on '%s'\n", listen_port_name);
-
-        while (1) {
-                error_t ret;
-                Message_t* msg;
-                Thread_Base* data;
-
-                data = *data_thread_slot;
-                if (!data) {
-                        schedule(percpu(core_tm));
-                        continue;
-                }
-
-                ret = named_port_recv_msg(port);
-                if (ret == -E_REND_PORT_CLOSED) {
-                        ref_put(&port->refcount, free_named_message_port_ref);
-                        port = ipc_server_coop_lookup(listen_port_name);
-                        continue;
-                }
-                if (ret != REND_SUCCESS)
-                        continue;
-
-                while ((msg = dequeue_recv_msg()) != NULL) {
-                        if (linux_ipc_kmsg_is_port_closed(port->service_id,
-                                                          msg)) {
-                                ref_put(&msg->ms_queue_node.refcount,
-                                        free_message_ref);
-                                ref_put(&port->refcount,
-                                        free_named_message_port_ref);
-                                port = ipc_server_coop_lookup(listen_port_name);
-                                break;
-                        }
-                        ipc_rpc_cd_forward_to_data(data, msg);
-                }
         }
 }

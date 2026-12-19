@@ -286,7 +286,11 @@ static void test_mount_umount(void)
         r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_UMOUNT,
                            VFS_KMSG_FMT_UMOUNT, "/disk2", (u32)0);
         mark(servers_ut_expect_eq(S, "UMOUNT_DISK2", r, 0));
-        vfs_fat32_wait_ready_dev(1);
+        if (vfs_fat32_wait_ready_dev(1) != REND_SUCCESS) {
+                /* Instance did not come back; fail the remount assertion. */
+                mark(servers_ut_expect_eq(S, "REMOUNT_DISK2", -1, 0));
+                return;
+        }
         r = servers_ut_rpc(VFS_SERVER_PORT_NAME, KMSG_OP_VFS_MOUNT,
                            VFS_KMSG_FMT_MOUNT, "vd1", "/disk2", "vfat", (u32)0);
         mark(servers_ut_expect_eq(S, "REMOUNT_DISK2", r, 0));

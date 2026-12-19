@@ -363,7 +363,8 @@ error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
             || nth >= VIRTIO_TRANSPORT_SLOT_MAX)
                 return -E_IN_PARAM;
 
-        if (g_mmio_slot_used[nth]) {
+        if (g_mmio_slot_used[nth]
+            && g_mmio_vdev[nth].device_id == virtio_device_id) {
                 *vdev_out = &g_mmio_vdev[nth];
                 return REND_SUCCESS;
         }
@@ -384,6 +385,16 @@ error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
                         }
                 }
                 if (owned) {
+                        /*
+                         * Already bound. Count it only when the bound
+                         * device matches the requested id; a different-type
+                         * device (say blk bound by a net probe) must be
+                         * skipped — never re-prep another driver's device.
+                         */
+                        if (g_mmio_vdev[slot].device_id
+                            != virtio_device_id) {
+                                continue;
+                        }
                         cand[n].dev = dev;
                         cand[n].phys = g_mmio_priv[slot].phys;
                         cand[n].version = g_mmio_priv[slot].version;
@@ -415,6 +426,18 @@ error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
 
         mmio_cand_unprep(cand, n, cand[nth].dev);
         if (!cand[nth].prep) {
+                return -E_RENDEZVOS;
+        }
+        if (g_mmio_slot_used[nth]) {
+                /*
+                 * Slot nth is held by a different device type (same-type
+                 * re-probe was answered above). Overwriting would yank a
+                 * live vdev from its driver — refuse instead.
+                 */
+                pr_error("[virtio-mmio] slot %u held by id %u, cannot bind id %u\n",
+                         nth,
+                         g_mmio_vdev[nth].device_id,
+                         virtio_device_id);
                 return -E_RENDEZVOS;
         }
         mmio = device_get_mmio(cand[nth].dev, 0);

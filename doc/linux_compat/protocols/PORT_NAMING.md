@@ -3,7 +3,7 @@
 **地位**：`linux_layer/` / `servers/` 里凡注册进 **全局 `global_port_table`** 的端口名，必须遵守本文。  
 撞名 → `register_named_port` 失败 / 消息丢到错误端点 / 退出路径 `via_table=NULL` 一类故障，已反复出现。
 
-**相关**：[`IPC_RPC_FRAMEWORK.md`](IPC_RPC_FRAMEWORK.md)（RPC）、[`../../ai/IPC_MESSAGE.md`](../../ai/IPC_MESSAGE.md)（`t` = reply 端口名）、core 表实现见 `core/docs/USING_CORE.md`（IPC）。
+**相关**：[`IPC_RPC_FRAMEWORK.md`](IPC_RPC_FRAMEWORK.md)（RPC）、[`../../ai/IPC_MESSAGE.md`](../../ai/IPC_MESSAGE.md)（`t` = reply 端口名）、core 表实现见 [`core/docs/v0.1/full/04-IPC/`](../../../core/docs/v0.1/full/04-IPC/)。
 
 ---
 

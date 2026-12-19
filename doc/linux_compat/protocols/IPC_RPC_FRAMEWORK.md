@@ -143,7 +143,6 @@ loop:
 | **FSM · 控制+数据**（权威） | `ipc_fsm_control_forward_loop` + `ipc_fsm_data_loop` | 会等待的 Server：blk / fat / vfs（见 `FSM_SERVER.md`、各 `*_FSM.md`） |
 | **One-way** | `ipc_server_coop_loop` | `clean_server` |
 | **Request–reply · 无等待 leaf** | `ipc_rpc_coop_server_loop` | 纯内存 leaf（cpio / ramfs） |
-| **过渡 coop cd** | `ipc_rpc_cd_*` | 旧路径；新 Server / 返工勿再用 |
 
 **禁止** per-message OS worker pool。
 
@@ -177,7 +176,8 @@ loop:
 
 ```c
 Named_Message_Port_t *reply = ipc_rpc_port_lookup_or_create("vfs_cli_12");
-i64 ret = ipc_rpc_call_named(VFS_SERVER_PORT_NAME, reply, MY_OP, "pu", ptr, size);
+i64 ret = ipc_rpc_call_named_uninterruptible(VFS_SERVER_PORT_NAME, reply,
+                                             MY_OP, "pu", ptr, size);
 ref_put(...);
 ```
 

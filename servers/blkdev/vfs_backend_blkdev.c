@@ -68,7 +68,8 @@ typedef struct blk_inst {
         u8 *bounce;
         unsigned wait_irq_idle;
         volatile u64 irq_posted;
-        unsigned irq_dropped;
+        /* Telemetry: ISR-context increments — must be atomic. */
+        atomic64_t irq_dropped;
         fsm_hang_timeout_t hang;
 } blk_inst_t;
 
@@ -285,8 +286,11 @@ static bool blk_advance_after_dma(blk_inst_t *b)
                         blk_finish_job(b, -LINUX_EIO);
                         return true;
                 }
+                /* Publish WAIT_IRQ before kicking (see blk_submit_segment). */
                 b->st = BLK_ST_RW_WAIT_IRQ;
+                b->wait_irq_idle = 0;
                 blk_arm_wait_irq_hang(b);
+                virtio_blk_kick_dev(b->idx);
                 return true;
         }
 
@@ -397,6 +401,13 @@ static bool blk_submit_segment(blk_inst_t *b)
         b->st = BLK_ST_RW_WAIT_IRQ;
         b->wait_irq_idle = 0;
         blk_arm_wait_irq_hang(b);
+        /*
+         * Kick last: submit only queued the request. If we kicked before
+         * st==WAIT_IRQ was published, the completion IRQ (ISR gates on
+         * st==BLK_ST_WAIT_IRQ) would fire too early and be dropped, and
+         * IRQ mode would silently degrade to idle-poll forever.
+         */
+        virtio_blk_kick_dev(b->idx);
         fsm_tr("blk WAIT_IRQ sec=%llu done=%llu/%llu wr=%d\n",
                (unsigned long long)j->sector,
                (unsigned long long)j->done,
@@ -517,7 +528,7 @@ static void blk_dispatch(ipc_fsm_server_t *srv, void *ctx, Message_t *msg,
                 }
                 fsm_tr("blk IRQ_DONE st=%d drop=%u\n",
                        (int)b->st,
-                       b->irq_dropped);
+                       (unsigned)b->irq_dropped.counter);
                 (void)blk_try_harvest(b);
                 blk_kick_pending(b);
                 return;
@@ -603,17 +614,17 @@ static void blk_irq_notify(void *arg)
         if (!b)
                 return;
         if (b->st != BLK_ST_RW_WAIT_IRQ) {
-                b->irq_dropped++;
+                atomic64_inc(&b->irq_dropped);
                 return;
         }
         if (atomic64_cas(&b->irq_posted, 0, 1) != 0) {
-                b->irq_dropped++;
+                atomic64_inc(&b->irq_dropped);
                 return;
         }
         if (ipc_fsm_post_to_data(&b->fsm, BLK_MSG_IRQ_DONE, "q", (i64)0)
             != REND_SUCCESS) {
                 atomic64_store(&b->irq_posted, 0);
-                b->irq_dropped++;
+                atomic64_inc(&b->irq_dropped);
         }
 }
 
@@ -784,7 +795,7 @@ int vfs_blkdev_ut_state(void)
 
 unsigned vfs_blkdev_ut_irq_dropped(void)
 {
-        return g_blk[0].irq_dropped;
+        return (unsigned)g_blk[0].irq_dropped.counter;
 }
 
 DEFINE_INIT_LEVEL(vfs_backend_blkdev_init, 5);

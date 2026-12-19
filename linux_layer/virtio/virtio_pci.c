@@ -388,7 +388,10 @@ error_t virtio_pci_probe_nth(u32 virtio_device_id, u32 nth,
             || !virtio_pci_ids_for(virtio_device_id, &modern, &trans))
                 return -E_IN_PARAM;
 
-        if (g_pci_slot_used[nth]) {
+        /* Fast path must confirm the bound slot is really this device type,
+         * else a second driver probing the same nth grabs the wrong vdev. */
+        if (g_pci_slot_used[nth]
+            && g_pci_vdev[nth].device_id == virtio_device_id) {
                 *vdev_out = &g_pci_vdev[nth];
                 return REND_SUCCESS;
         }
@@ -413,6 +416,19 @@ error_t virtio_pci_probe_nth(u32 virtio_device_id, u32 nth,
         }
         if (!pdev)
                 return -E_RENDEZVOS;
+
+        if (g_pci_slot_used[nth]) {
+                /*
+                 * Slot held by another device type (same-type re-probe was
+                 * answered by the fast path). Refuse rather than memset a
+                 * live vdev away under its driver.
+                 */
+                pr_error("[virtio-pci] slot %u held by id %u, cannot bind id %u\n",
+                         nth,
+                         g_pci_vdev[nth].device_id,
+                         virtio_device_id);
+                return -E_RENDEZVOS;
+        }
 
         err = device_prepare(&pdev->dev_node, 0);
         if (err != REND_SUCCESS) {
