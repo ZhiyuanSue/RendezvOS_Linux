@@ -190,7 +190,7 @@ Append one entry for each user-approved commit.
 - Pattern: fork loop shared-stack `i`; test_cookie runner false completion; aarch64 partial rt_sigreturn frame.
 - Checklist update: recommended (test_cookie + fork loop) — pending maintainer commit batch.
 
-## 2026-12-19 | docs: CLAUDE.md rewritten model-first; compat cross-ref repair | uncommitted
+## 2026-12-19 | docs: CLAUDE.md rewritten model-first; compat cross-ref repair | committed 4c41a85
 
 - Scope (docs only, no code): `CLAUDE.md`, `AGENTS.md`, `doc/ai/{README,AI_CHECKLIST,DECISIONS,RADIX_TREE_API_GUIDE,archive/README}.md`,
   `doc/linux_compat/{README,ARCHITECTURE,GOALS_AND_CORE_CONTRACT,FILE_LOADING,MM_AND_COW,APPEND_HOOKS,IO_PERF_PLAN}.md`,
@@ -238,7 +238,7 @@ Append one entry for each user-approved commit.
   对策：单一权威 + 索引（入口文档不复制正文）；每条硬约束必须回指上文某条**事实**，并给权威真源。
 - Checklist update: no（未新增代码约束；`AI_CHECKLIST.md:45` 仅把"读 USING_CORE/GUIDE §6"改为"读 `v0.1/full/` 对应主题文件 + 头文件"）。
 
-## 2026-12-19 | mm/userptr + docs: 用户指针必须走包装；消息所有权写进真源 | uncommitted
+## 2026-12-19 | mm/userptr + docs: 用户指针必须走包装；消息所有权写进真源 | committed 4c41a85
 
 - Scope: code — `linux_layer/io/sys_write.c`、`linux_layer/mm/sys_mremap.c`、`linux_layer/mm/linux_mm_radix.c`、
   `include/linux_compat/linux_mm_radix.h`（全部落在 §3.7 自由区，**未碰 `core/`**）；docs — `CLAUDE.md`、
@@ -271,7 +271,7 @@ Append one entry for each user-approved commit.
   其余用户访问错误都能变成错误码，只有它不行 → 只能靠 review 与规则守。另一条：文档索引表抄第二份必然失真（本文曾攒 4 处错）。
 - Checklist update: no（约束落在 `CLAUDE.md` §3.5/§3.6 与 `LINUX_COMPAT_CODING_STYLE.md` §用户空间访问，未新增 checklist 条目）。
 
-## 2026-12-19 | docs: CLAUDE.md 明细外置为两篇"按需读"附录 | uncommitted
+## 2026-12-19 | docs: CLAUDE.md 明细外置为两篇"按需读"附录 | committed 4c41a85
 
 - Scope: **纯文档**——新增 `doc/linux_compat/MODEL_CORE_PRIMITIVES.md`、`MODEL_WAIT_POINTS.md`；改 `CLAUDE.md`
   （§2.1 / §2.6 / §3.2 / §3.3 / §4 / §6）与 `doc/linux_compat/README.md`（P 表两行）。**未碰 `core/`，未碰任何 `.c`/`.h`。**
@@ -301,7 +301,7 @@ Append one entry for each user-approved commit.
 
 ---
 
-## 2026-12-19 | docs: CLAUDE.md §2 全部改为"是什么/干什么用/§3 引用哪条事实"；AGENTS.md 去掉自动展开的 @-import | uncommitted
+## 2026-12-19 | docs: CLAUDE.md §2 全部改为"是什么/干什么用/§3 引用哪条事实"；AGENTS.md 去掉自动展开的 @-import | committed 4c41a85
 
 - Scope: **纯文档**，接续上一条之后的两轮。改 `CLAUDE.md`（§2 定个性 + §2.0–§2.8 全部、§3.2/§3.3/§3.5/§3.6、§4、§5、§6、§7、§8、§9、总结）、
   `AGENTS.md`（六个 `@`-import → markdown 链接）、`doc/linux_compat/ARCHITECTURE.md`（承接 §1.1 带注释调用链、§1.2 callee/caller 角色表、§2 syscall 分发图）；

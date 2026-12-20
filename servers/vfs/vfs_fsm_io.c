@@ -146,9 +146,12 @@ vfs_fsm_disp_t vfs_fsm_start_rw(vfs_fsm_job_t *j)
                 }
         } else {
                 /*
-                 * Hit-only page cache. Miss → nested backend I/O.
-                 * Populate happens on exec/clone_inode (syscall context),
-                 * never sync-fill here (would block VFS data in FAT→blk).
+                 * Hit-only probe: a miss issues no I/O, it falls through to
+                 * the nested backend read. Population happens elsewhere —
+                 * exec/clone_inode (syscall context) and the read-resume path
+                 * (vfs_page_cache_fill_inode, copying bytes that already
+                 * arrived in that round's reply). Filling from here would
+                 * issue I/O inside the data thread's own turn.
                  */
                 i64 n = vfs_page_cache_try_read_inode(
                         &file->ino, file->offset, j->chunk, j->chunk_len);
