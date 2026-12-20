@@ -46,15 +46,15 @@ doc/ai/DECISIONS.md      非显然设计选择（ADR-lite）
 
 **里程碑（GOALS）**：[`GOALS_AND_CORE_CONTRACT.md`](GOALS_AND_CORE_CONTRACT.md) **M2** 已达成；**M3** 进行中（futex 可用；pthread/动态链接仍远）。
 
-**core 钉扎**: 父仓 HEAD gitlink 仍是 **`e7cdc09`**。工作区 `core` 为 tag **`v0.1.2`**（`e4dbda9`）。机制以 `core/docs/v0.1/full/` 为准；远期项见 `core/docs/v0.1/evolution/TODO.md`（**改 core 须提案**）。v0.1.0 起已有 **E13 FPU/向量上下文**、**E14 `rand64`**——勿再按旧笔记假设「无 FPU / 无随机」。钉扎合入由维护者提交。
+**core 钉扎**: 父仓 HEAD gitlink 为 tag **`v0.1.2`**（`e4dbda9`）。机制以 `core/docs/v0.1/full/` 为准；远期项见 `core/docs/v0.1/evolution/TODO.md`（**改 core 须提案**）。v0.1.0 起已有 **E13 FPU/向量上下文**、**E14 `rand64`**——勿再按旧笔记假设「无 FPU / 无随机」。
 
 **Gate**
 
 | 证据 | 结果 |
 |------|------|
 | Cross-arch harness（正式） | 2026-07-09 x86_64 + aarch64 **52/52** → [`CROSS_ARCH_VERIFICATION_LOG.md`](CROSS_ARCH_VERIFICATION_LOG.md) |
-| busybox `run_all`（**盘上** `/disk/tests`） | 2026-12-18 x86_64 + aarch64 **`pass=53 fail=0`**（默认 `CMDLINE=sh /disk/tests/run_all.sh`，SMP=4；FAT 可写之后） |
-| Server UT（`SERVER_UT=1`） | 2026-12-18 x86_64 + aarch64 **`pass=93 fail=0 skip=6`**，FAT CREATE/WRITE/TRUNC/UNLINK/MKDIR PASS |
+| busybox `run_all`（**盘上** `/disk/tests`） | 2026-12-20 x86_64 + aarch64 **`pass=53 fail=0`**（默认 `CMDLINE=sh /disk/tests/run_all.sh`，SMP=4；S2 页吸附修复之后） |
+| Server UT（`SERVER_UT=1`） | 2026-12-20 x86_64 + aarch64 **`pass=103 fail=0 skip=0`**，含 `/disk2` umount 停实例后再挂 |
 
 **RPC 运行时（现行）**: blk / fat / vfs = **`ipc_fsm_*` 控制+数据**（协议见 `*_FSM.md`）；无等待 leaf（cpio/ramfs）= `ipc_rpc_coop_server_loop`；clean = `ipc_server_coop_loop`。权威：[`protocols/FSM_SERVER.md`](protocols/FSM_SERVER.md) · [`protocols/IPC_RPC_FRAMEWORK.md`](protocols/IPC_RPC_FRAMEWORK.md)。
 
@@ -164,9 +164,9 @@ busybox 已用路径齐。lookup 只走 mount 表；`source` 选实例；按设�
 
 | 主题 | 要点 |
 |------|------|
-| **core** | HEAD gitlink **`e7cdc09`**；工作区 **`v0.1.2`**（`e4dbda9`），未由本批提交钉扎 |
+| **core** | HEAD gitlink **`v0.1.2`**（`e4dbda9`） |
 | **盘/FAT** | **D0–D3 ✅** + blk/fat/vfs `ipc_fsm_*` + **FAT 步进 FSM** + **FAT 可写**；方案已归档 `archive/DISK_FAT32_PLAN.md`；测例在 `disk.img`→`/disk/tests` |
 | **mount** | M0–M3 落地：mount 表路由、source、按设备 blk/FAT、umount 停无引用 FAT、双盘 |
-| 验证 | 2026-12-19 x86_64 + aarch64 盘上 **`pass=53 fail=0`**；`SERVER_UT=1` **`pass=103 fail=0 skip=0`** |
+| 验证 | 2026-12-20 x86_64 + aarch64 盘上 **`pass=53 fail=0`**；`SERVER_UT=1` **`pass=103 fail=0 skip=0`** |
 
 **下一刀**：见 [`NEXT_PLAN.md`](NEXT_PLAN.md)（M3 其它）。

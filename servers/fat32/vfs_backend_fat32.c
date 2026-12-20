@@ -45,6 +45,8 @@ typedef struct vfs_fat32_inst {
         Thread_Base *data_ptr;
         bool server_done;
         volatile u64 start_lock;
+        volatile u64 stop_gate;
+        volatile bool stop_pending;
         fat32_rofs_t *fs;
         volatile bool boot_ready_flag;
         volatile bool boot_io_done_flag;
@@ -1111,21 +1113,35 @@ static bool vfs_fat32_threads_exited(const vfs_fat32_inst_t *f)
         return f && f->data_exited && f->control_exited;
 }
 
+static bool vfs_fat32_caller_is_vfs_data(void)
+{
+        Thread_Base *vfs = vfs_server_thread_get();
+        Thread_Base *self = get_cpu_current_thread();
+
+        return vfs && self == vfs;
+}
+
 /* Drop thread refs after a completed stop. Listen must already be unregistered. */
 static void vfs_fat32_reap_stopped(vfs_fat32_inst_t *f)
 {
         if (!f)
                 return;
         /*
-         * The backend registry belongs to the VFS data thread; this runs
-         * on the stop reaper or a start context, so ask VFS to drop the
-         * entry via RPC (synchronous — the house rule for VFS listen).
+         * The backend registry belongs to the VFS data thread. Other
+         * contexts (reaper / start) ask VFS via RPC. The VFS data thread
+         * itself must not sync-RPC its own listen — that wait never
+         * completes. Direct unregister is legal only on that thread.
          * The sync reply also orders this ahead of any remount REGISTER:
          * start_lock is still held, so a remount cannot even send until
          * we return.
          */
-        (void)vfs_backend_ipc_register(f->fat_listen, "", 0,
-                                       VFS_BACKEND_REG_UNREGISTER, NULL);
+        if (vfs_fat32_caller_is_vfs_data()) {
+                (void)vfs_backend_unregister(f->fat_listen);
+        } else {
+                (void)vfs_backend_ipc_register(f->fat_listen, "", 0,
+                                               VFS_BACKEND_REG_UNREGISTER,
+                                               NULL);
+        }
         if (f->data_ptr) {
                 ref_put(&f->data_ptr->refcount, free_thread_ref);
                 f->data_ptr = NULL;
@@ -1152,6 +1168,25 @@ void vfs_fat32_ensure_started_dev(u32 dev)
                 return;
         }
         f = &g_fat[dev];
+        if (f->stop_pending) {
+                const char *listen = vfs_disk_fat_listen(dev);
+
+                /*
+                 * A VFS-data umount may have marked stop without waiting.
+                 * Completing teardown needs a blocking context; the data
+                 * thread itself just returns and lets the next mount/UT
+                 * wait_ready finish it.
+                 */
+                if (vfs_fat32_caller_is_vfs_data()) {
+                        return;
+                }
+                if (listen) {
+                        vfs_fat32_stop_listen(listen);
+                }
+                if (f->stop_pending) {
+                        return;
+                }
+        }
         if (f->server_done && f->boot_ready_flag) {
                 return;
         }
@@ -1319,6 +1354,19 @@ void vfs_fat32_stop_listen(const char *listen)
         if (!f) {
                 return;
         }
+        if (!f->stop_pending) {
+                f->stop_pending = true;
+                f->boot_ready_flag = false;
+        }
+        if (atomic64_cas(&f->stop_gate, 0, 1) != 0) {
+                unsigned wait = 0;
+
+                /* Another context already owns this teardown. */
+                while (f->stop_pending && ++wait < 10000000u) {
+                        schedule(percpu(core_tm));
+                }
+                return;
+        }
 
         /*
          * Phase 1 — durability. Post a real FLUSH job while the data
@@ -1377,6 +1425,8 @@ void vfs_fat32_stop_listen(const char *listen)
         }
 
         vfs_fat32_reap_stopped(f);
+        f->stop_pending = false;
+        f->stop_gate = 0;
         f->start_lock = 0;
         pr_info("[VFS/fat32] stopped vd%u\n", f->idx);
 }
@@ -1501,6 +1551,7 @@ error_t vfs_fat32_stop_listen_async(const char *listen)
          * fast-path ensure_started while the reaper has not started.
          */
         f->boot_ready_flag = false;
+        f->stop_pending = true;
 
         for (i = 0; i < VFS_FAT32_STOP_RING; i++) {
                 vfs_fat32_stop_slot_t *s = &g_stop_ring[i];
@@ -1517,8 +1568,15 @@ error_t vfs_fat32_stop_listen_async(const char *listen)
                 }
         }
         if (!enq) {
-                pr_error("[VFS/fat32] stop ring full, inline stop\n");
-                vfs_fat32_stop_listen(listen);
+                pr_error("[VFS/fat32] stop ring full\n");
+                /*
+                 * VFS data thread must not run FLUSH/join waits or a
+                 * self-RPC unregister. Leave stop_pending for the next
+                 * blocking ensure/wait_ready.
+                 */
+                if (!vfs_fat32_caller_is_vfs_data()) {
+                        vfs_fat32_stop_listen(listen);
+                }
                 return REND_SUCCESS;
         }
 
@@ -1530,8 +1588,10 @@ error_t vfs_fat32_stop_listen_async(const char *listen)
                                             "vfs_fat_stop", tm, NULL)
                                != REND_SUCCESS) {
                         (void)atomic64_cas(&g_stop_reaper_live, 1, 0);
-                        pr_error("[VFS/fat32] reaper spawn failed, inline\n");
-                        vfs_fat32_stop_drain_inline();
+                        pr_error("[VFS/fat32] reaper spawn failed\n");
+                        if (!vfs_fat32_caller_is_vfs_data()) {
+                                vfs_fat32_stop_drain_inline();
+                        }
                 }
         }
         return REND_SUCCESS;

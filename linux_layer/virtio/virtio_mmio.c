@@ -438,6 +438,9 @@ error_t virtio_mmio_probe_nth(u32 virtio_device_id, u32 nth,
                          nth,
                          g_mmio_vdev[nth].device_id,
                          virtio_device_id);
+                if (cand[nth].prep) {
+                        (void)device_unprepare(cand[nth].dev);
+                }
                 return -E_RENDEZVOS;
         }
         mmio = device_get_mmio(cand[nth].dev, 0);

@@ -64,6 +64,8 @@ void vfs_fat32_stop_listen(const char *listen);
  * Queue the stop for a reaper kthread and return immediately — call this
  * from a server data thread (FSM rule: no blocking waits there).
  * Marks the instance not-serving now so remounts fail bounded meanwhile.
+ * If the reaper cannot take the request, stop_pending stays set and the
+ * next blocking ensure/wait_ready completes teardown.
  */
 error_t vfs_fat32_stop_listen_async(const char *listen);
 

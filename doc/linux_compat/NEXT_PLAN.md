@@ -35,7 +35,7 @@
 
 ## 后置
 
-virtio-net / AHCI… 仍后置。**盘 I/O 性能与 swap 已开案**：设计见 [`IO_PERF_PLAN.md`](IO_PERF_PLAN.md)（顺序 S2 → S1 → S3：**S2 page cache 盘文件回填代码已完成待验证门**；S1 块层流水线/NAPI 化设计定案（§1.4 事件真源论）未动代码；S3 预取未开工；S4 swap 冻结——实施前需确认两个 core 语义问题 + §4.4/§4.5 回收协调边界）。pivot `/` 到盘仍后置：`/init`/busybox 仍在 cpio，ramfs 仍是可写 overlay。FAT `RENAME`/`LINK` 仍 `ENOSYS`。mount 模型见 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md) 与 live 协议。
+virtio-net / AHCI… 仍后置。**盘 I/O 性能与 swap 已开案**：设计见 [`IO_PERF_PLAN.md`](IO_PERF_PLAN.md)（顺序 S2 → S1 → S3：**S2 page cache 盘文件回填已过双架构门**；S1 块层流水线/NAPI 化设计定案（§1.4 事件真源论）未动代码；S3 预取未开工；S4 swap 冻结——实施前需确认两个 core 语义问题 + §4.4/§4.5 回收协调边界）。pivot `/` 到盘仍后置：`/init`/busybox 仍在 cpio，ramfs 仍是可写 overlay。FAT `RENAME`/`LINK` 仍 `ENOSYS`。mount 模型见 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md) 与 live 协议。
 
 ---
 

@@ -39,8 +39,9 @@
 /*
  * With BACKEND_REGISTER, drop the entry and release its cached data-thread
  * ref. The registry belongs to the VFS data thread: any other context
- * (fat32 reaper / start path) must request removal via this RPC, never
- * call vfs_backend_unregister() directly.
+ * (fat32 reaper / start path) must request removal via this RPC. The VFS
+ * data thread itself calls vfs_backend_unregister() locally — a sync RPC
+ * to its own listen would never complete.
  */
 #define VFS_BACKEND_REG_UNREGISTER (1u << 2)
 

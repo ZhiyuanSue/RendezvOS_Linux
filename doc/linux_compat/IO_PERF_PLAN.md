@@ -239,7 +239,7 @@ blk 数据线程优先级 / ISR 移交预分配消息（禁 kalloc），而非 d
 
 ---
 
-## 2. S2 — Page Cache 收尾（盘文件回填）— ✅ 已实施（2026-12-19，待验证门）
+## 2. S2 — Page Cache 收尾（盘文件回填）— ✅ 已过门（2026-12-20）
 
 ### 2.1 实现：fill-on-reply，零新增等待
 
@@ -249,9 +249,9 @@ blk 数据线程优先级 / ISR 移交预分配消息（禁 kalloc），而非 d
 - **页吸附请求**：读路径 chunk_len 三处统一走 `vfs_fsm_rw_chunk_len()`
   （`vfs_fsm_io.c`）：READ 每轮 ≤ 一页且吸到所在页页尾（冷 miss 轮因此
   整页完成 → 可回填）；WRITE 不变（write-around）。吸附后 n 可能大于用户
-  剩余需求 ⇒ resume 侧 `store = min(n, remaining)` 才写用户缓冲
-  （**用户缓冲安全红线**：扩展字节永不进用户空间），offset/total 按 store
-  推进，完整 n 在 offset 推进前交 `vfs_page_cache_fill_inode()`。
+  剩余需求 ⇒ 命中轮与 resume 侧都必须 `store = min(n, remaining)` 才写用户
+  缓冲（**用户缓冲安全红线**：扩展字节永不进用户空间），offset/total 按
+  store 推进，完整 n 在 offset 推进前交 `vfs_page_cache_fill_inode()`。
 - `vfs_page_cache_fill_inode()`（`vfs_page_cache.c`）：纯 CPU + kalloc，
   数据 dispatch 上下文合法，无新等待。只收**完整覆盖**的页——部分抓到的页
   跳过（否则未读字节以零入缓存＝数据损坏）；跨 EOF 页按文件大小零填充，
@@ -423,11 +423,9 @@ vm"）。v0 不回避汇聚，只把它收敛在**协调层**，各模块接口�
 
 | 序 | 项 | 依赖 | 状态 |
 |----|----|------|------|
-| S2 | page cache 盘文件 fill-on-reply | 独立于 S1 | ✅ 已实施 + 过门（2026-12-19 双架构四 boot） |
-| **S1a** | 多扇区（去掉 blk 内部 8 次 512 B 串行往返） | 无（纯兼容层，一个函数） | 设计定案；**下一刀** |
-| S1b | 深度 K + drain + per-job hang handle | 无依赖，但**消费者在 S3/S4** | 设计定案 |
-| S3 | fat32 簇缓存 + 链上预取（含目录簇 ⇒ LOOKUP/readdir 也受益） | **S1b** | 设计定案（落点已从 VFS 改到 fat32，§3.1） |
-| S1c | 通知抑制（动态 `NO_INTERRUPT`，非 EVENT_IDX） | **S1b**（建议紧随 S3，中断压力才可见） | 设计定案 |
+| S2 | page cache 盘文件 fill-on-reply | 独立于 S1 | ✅ 2026-12-20 双架构门 |
+| S1 | 块层流水线（多扇区+深度K+drain+EVENT_IDX） | 无（纯兼容层） | 设计定案（§1.4）；下一刀 |
+| S3 | 预取 | S1 | 未开工 |
 | S4 | swap 原型 | S1（写回路径性能）+ §4.3 确认 + §4.4/§4.5 边界 | 设计冻结 |
 
 排序逻辑（为什么 S1 被拆成三刀、为什么 S3 插在中间）：**先付得起的钱，再铺消费者**。

@@ -56,6 +56,7 @@ If any section is missing, review is incomplete.
 - [ ] **Union discipline**: Only one union member is active at a time; assigning one member overwrites others. Use explicit tags or enums when union members need disambiguation.
 - [ ] **Named constants**: Use named constants/macros for sentinel values; avoid undocumented numeric literals.
 - [ ] **Overflow safety**: Capacity/index arithmetic has overflow checks before allocation.
+- [ ] **Widened fetch vs caller buffer**: If a lower layer fetches more bytes than the caller requested (alignment, page snap, readahead), every copy-out path — hit and miss — writes at most the caller’s remaining length. Extra bytes may fill a cache; they must not enter the caller buffer.
 - [ ] **Lifetime validity**: Token/cached handle invalidation is explicit on reuse or teardown.
 
 ### 2) Concurrency and Locking
@@ -67,6 +68,7 @@ If any section is missing, review is incomplete.
 - [ ] **Multi-queue fairness**: When multiple queues feed the same consumer, ensure all queues make progress (avoid starvation).
 - [ ] **Per-CPU ownership**: Mutations to per-CPU data structures must synchronize with the owner CPU.
 - [ ] **Lock API correctness**: Use lock APIs correctly (e.g., MCS lock waiter node must be per-acquirer, not shared).
+- [ ] **No self-RPC from the serving thread**: A thread that is the sole consumer of a listen must not synchronously RPC that same listen. Teardown/register work that needs the listen runs on another thread, or the serving thread mutates its own tables locally.
 
 **Key principle**: Identify ownership (CPU, lock, component) before concurrent operations.
 
@@ -870,3 +872,28 @@ When a new bug pattern appears during review/debug:
   - Fix: treat `vfs_cli_ut_*` as a kernel client (pid 0). Do not use
     `expect_handled(EINVAL)` as proof that a path opcode executed.
   - Checklist: §7 API identity of caller + Pattern Log.
+
+- 2026-12-20: **Page-snapped READ must issue past the user remaining count:**
+  - Symptom: S2 fill-on-reply never stored disk pages for short/unaligned
+    reads; comments claimed snap-to-page-end while `chunk_len` was still
+    capped at the user count.
+  - Cause: request length followed the caller buffer, so fill saw a partial
+    page and skipped it. The matching hazard is the opposite bug: once the
+    request is actually widened, hit and resume copy-out must both clamp to
+    remaining or the extra bytes overflow the user buffer.
+  - Fix: READ `chunk_len` snaps to the page/EOF end; `store_to_user` uses
+    `min(n, remaining)` on both cache hit and backend resume; fill still
+    sees the full fetched window before the file offset advances.
+  - Checklist: §1 widened fetch vs caller buffer + Pattern Log.
+
+- 2026-12-20: **VFS data thread must not sync-RPC its own listen on FAT stop:**
+  - Symptom risk: last vfat umount runs on the VFS data thread; ring-full or
+    reaper-spawn failure used to inline `stop_listen`, which then
+    `vfs_backend_ipc_register(UNREGISTER)` and waited for a reply only that
+    same thread could deliver.
+  - Cause: teardown assumed a non-VFS caller. The registry owner cannot
+    rendezvous with itself.
+  - Fix: async stop never waits on the VFS data thread; failed enqueue
+    leaves `stop_pending` for the next blocking `ensure`/`wait_ready`.
+    Reap unregisters locally only when the caller is the VFS data thread.
+  - Checklist: §2 no self-RPC from the serving thread + Pattern Log.
