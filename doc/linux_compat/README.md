@@ -3,7 +3,7 @@
 在 **方案 A（混合内核）** 下，以 [`linux_layer/`](../../linux_layer/) / [`servers/`](../../servers/) 实现 Linux 语义；**不侵入 [`core/`](../../core/)**。
 
 **Core 用法：** 只查 [`core/docs/v0.1/full/`](../../core/docs/v0.1/full/README.md)。  
-**Core 钉扎：** 父仓 HEAD gitlink 仍是 `e7cdc09`；工作区 `core` 为 tag **`v0.1.2`**（`e4dbda9`）。其上小修见 `doc/ai/DECISIONS.md` / core evolution。改 core 须提案。钉扎合入由维护者提交。  
+**Core 钉扎：** 父仓 HEAD gitlink 为 tag **`v0.1.2`**（`e4dbda9`）。其上小修见 `doc/ai/DECISIONS.md` / core evolution。改 core 须提案。
 **仓库总入口：** [`doc/README.md`](../README.md)
 
 ---
@@ -72,7 +72,7 @@
 
 ## L — 活跃方案（未完成主线）
 
-| [`IO_PERF_PLAN.md`](IO_PERF_PLAN.md) | I/O 性能主线（S1 批量化 / S2 中断合流 / S3 / S4）：**S2 代码已就位待验证门，S1 已设计未实施，S3 未开始，S4 冻结** |
+| [`IO_PERF_PLAN.md`](IO_PERF_PLAN.md) | I/O 性能主线（S1 批量化 / S2 中断合流 / S3 / S4）：**S2 已过双架构门，S1 已设计未实施，S3 未开始，S4 冻结** |
 
 新开大主线时：新开一篇 L 类方案，并在 `NEXT_PLAN` / `PROGRESS` 挂链；**不要**把已完成方案留在 L。mount M0–M3 已归档 [`archive/MOUNT_PLAN.md`](archive/MOUNT_PLAN.md)。
 

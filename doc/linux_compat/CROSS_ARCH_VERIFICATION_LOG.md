@@ -3,7 +3,24 @@
 > **Purpose**: Record **paired** x86_64 / aarch64 runs after proc/signal/wait milestones.
 > Harness PASS alone is insufficient — compare **stdout structure** and kernel-side noise.
 
-**Last updated**: 2026-12-19（mount M0–M3 按设备实例 + 双盘 · **x86_64 + aarch64**）
+**Last updated**: 2026-12-20（S2 页吸附回填 + FAT async stop 自 RPC 修复 · **x86_64 + aarch64**）
+
+---
+
+## 2026-12-20 — S2 页吸附 / FAT stop 不自锁 / MMIO prepare 回收
+
+### Global metrics
+
+| Metric | x86_64 | aarch64 |
+|--------|--------|---------|
+| Busybox `run_all` | **`pass=53 fail=0`** | **`pass=53 fail=0`** |
+| `SERVER_UT=1` | **`ALL PASS`** `pass=103 fail=0 skip=0` | 同左 |
+| CMDLINE | `sh /disk/tests/run_all.sh`（默认镜像，测例未链入） | 同左 |
+| Disks | `vd0` `disk.img` 262144 sectors；`vd1` `disk2.img` 32768 sectors | 同左 |
+| SMP | 4 | 4 |
+| Shutdown | clean `KERNEL: System halted.` | 同左 |
+
+**compat**: READ 冷路径吸到页尾，命中/resume 均按 `min(n, remaining)` 写用户缓冲。`/disk2` umount 后可见 `stopped vd1`，随后 REMOUNT_DISK2 PASS。boot `/disk2/whoami ok`。
 
 ---
 

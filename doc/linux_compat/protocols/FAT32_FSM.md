@@ -62,7 +62,7 @@ Start（第一次该盘 `vfat` mount 调用 `vfs_fat32_ensure_started_dev(N)`；
 
 boot / `sys_mount` 在发 `KMSG_OP_VFS_MOUNT` 前先 ensure + 等该盘 `boot_ready`。cover 由 **boot 线程** 发 mount（允许阻塞等 VFS）；FAT 不得直接改 mount 表。进入 loop 后仅 nest→blk。同一设备的后续 mount 复用该实例。
 
-Stop：最后一次该 listen 的 vfat umount，且无剩余 mount、路径不 busy → `vfs_fat32_stop_listen`：置 `ipc_fsm_server_t.stop`，unregister listen，等 data/control 退出，`vfs_backend_unregister`，释放线程引用。再挂同一设备可重新 ensure。
+Stop：最后一次该 listen 的 vfat umount，且无剩余 mount、路径不 busy → VFS data 线程只做 `vfs_fat32_stop_listen_async`（标 `stop_pending`，入队即返回）。reaper kthread 跑 `vfs_fat32_stop_listen`：FLUSH 排空、置 `ipc_fsm_server_t.stop`、unregister listen、等 data/control 退出、释放线程引用。backend 表项由 reaper 经 VFS RPC 摘掉；若 teardown 落在 VFS data 线程上，则本地 `vfs_backend_unregister`（禁止对自家 listen 做同步 RPC）。reaper 起不来时 `stop_pending` 留给下一次 boot/mount/UT 的阻塞 `wait_ready` 收尾。再挂同一设备可重新 ensure。
 
 `WRITE_SOURCE` 把 `/disk` 上的 create/write 路由到 FAT。page cache 只把 **同时** 带 `WRITE_CACHE` 的 ramfs inode 当 `ramfs_entry_t`；FAT `storage` 是 `first_cluster | (parent_clus << 32)`。
 
